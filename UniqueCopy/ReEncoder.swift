@@ -104,12 +104,14 @@ enum ReEncoder {
 
         // ---- reader: decodes ANY source (HEVC, 10-bit HDR, Dolby Vision) to 8-bit SDR, upright ----
         // Several reader set-ups are tried in order; the first one whose startReading() succeeds is used.
+        let assetEnd = asset.duration.seconds
+        let readEnd = assetEnd.isFinite && assetEnd > 0 ? min(lastKept.end + 0.05, assetEnd) : lastKept.end + 0.05
         var readerAttempts: [String] = []
         var setup: ReaderSetup?
         for variant in 0..<readerVariantCount {
             do {
                 let s = try makeReader(asset: asset, srcV: srcV, size: plan.size,
-                                       start: max(0, firstKept.start - 0.05), end: lastKept.end + 0.05, variant: variant)
+                                       start: max(0, firstKept.start - 0.05), end: readEnd, variant: variant)
                 if s.reader.startReading() {
                     setup = s
                     readerAttempts.append("\(s.variant): ok")

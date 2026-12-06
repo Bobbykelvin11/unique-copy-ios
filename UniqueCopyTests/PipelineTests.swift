@@ -13,7 +13,7 @@ final class PipelineTests: XCTestCase {
     // MARK: helpers
 
     func fixture(hdr: Bool, fps: Int, seconds: Double) throws -> URL {
-        let url = outDir.appendingPathComponent("source-\(hdr ? "hdr10-hevc" : "sdr-h264")-\(fps)fps.mp4")
+        let url = outDir.appendingPathComponent("source-\(hdr ? "hdr10-hevc" : "sdr-h264")-\(fps)fps-\(Int(seconds * 10)).mp4")
         if !FileManager.default.fileExists(atPath: url.path) {
             try Fixtures.make(hdr: hdr, fps: fps, seconds: seconds, to: url)
         }
@@ -101,27 +101,22 @@ final class PipelineTests: XCTestCase {
     func testReaderVariants() throws {
         for hdr in [false, true] {
             let src: URL
-            do { src = try fixture(hdr: hdr, fps: hdr ? 60 : 30, seconds: hdr ? 2.5 : 3.6) } catch { throw XCTSkip("fixture \(error)") }
+            do { src = try fixture(hdr: hdr, fps: hdr ? 60 : 30, seconds: hdr ? 2.5 : 6.5) } catch { throw XCTSkip("fixture \(error)") }
             let asset = AVURLAsset(url: src)
             let srcV = try XCTUnwrap(asset.tracks(withMediaType: .video).first)
             let size = CGSize(width: 360, height: 640)
-            for v in 0..<ReEncoder.readerVariantCount {
-                do {
-                    let s = try ReEncoder.makeReader(asset: asset, srcV: srcV, size: size, start: 0, end: 2.0, variant: v)
-                    let ok = s.reader.startReading()
-                    var frame = "-"
-                    var count = 0
-                    if ok {
-                        while let sb = s.output.copyNextSampleBuffer() {
-                            if count == 0, let ib = CMSampleBufferGetImageBuffer(sb) {
-                                frame = "\(CVPixelBufferGetWidth(ib))x\(CVPixelBufferGetHeight(ib)) fmt \(CVPixelBufferGetPixelFormatType(ib))"
-                            }
-                            count += 1
-                        }
+            let dur = asset.duration.seconds
+            for (rs, re) in [(0.0, 2.0), (0.3, dur), (0.0, dur + 0.05), (0.3, dur + 0.05)] {
+                for v in 0..<ReEncoder.readerVariantCount {
+                    do {
+                        let s = try ReEncoder.makeReader(asset: asset, srcV: srcV, size: size, start: rs, end: re, variant: v)
+                        let ok = s.reader.startReading()
+                        var count = 0
+                        if ok { while s.output.copyNextSampleBuffer() != nil { count += 1 } }
+                        Report.log("READER \(hdr ? "HDR" : "SDR") range \(rs)-\(String(format: "%.2f", re)) variant \(v) [\(s.variant)]: startReading=\(ok) frames=\(count) err=\(ok ? "-" : describeError(s.reader.error))")
+                    } catch {
+                        Report.log("READER \(hdr ? "HDR" : "SDR") variant \(v): threw \(describeError(error))")
                     }
-                    Report.log("READER \(hdr ? "HDR" : "SDR") variant \(v) [\(s.variant)]: startReading=\(ok) frames=\(count) first=\(frame) status=\(s.reader.status.rawValue) err=\(ok ? "-" : describeError(s.reader.error))")
-                } catch {
-                    Report.log("READER \(hdr ? "HDR" : "SDR") variant \(v): threw \(describeError(error))")
                 }
             }
         }
@@ -131,15 +126,15 @@ final class PipelineTests: XCTestCase {
 
     func testSDR_Light() async throws {
         var o = CopyOptions(); o.strength = .light
-        try await runCase("sdr-light", hdr: false, fps: 30, seconds: 3.6, options: o, expectLevel: 0)
+        try await runCase("sdr-light", hdr: false, fps: 30, seconds: 6.5, options: o, expectLevel: 0)
     }
     func testSDR_Medium() async throws {
         var o = CopyOptions(); o.strength = .medium
-        try await runCase("sdr-medium", hdr: false, fps: 30, seconds: 3.6, options: o, expectLevel: 0)
+        try await runCase("sdr-medium", hdr: false, fps: 30, seconds: 6.5, options: o, expectLevel: 0)
     }
     func testSDR_Strong_withHookAndCut() async throws {
         var o = CopyOptions(); o.strength = .strong; o.hookText = true; o.hookString = "Wait for the end."
-        try await runCase("sdr-strong", hdr: false, fps: 30, seconds: 3.6, options: o, expectLevel: 0)
+        try await runCase("sdr-strong", hdr: false, fps: 30, seconds: 6.5, options: o, expectLevel: 0)
     }
 
     // MARK: 10-bit HDR HEVC (HLG, 60 fps) source
@@ -161,15 +156,15 @@ final class PipelineTests: XCTestCase {
 
     func testLadder_ForcedFailures() async throws {
         let o = CopyOptions()
-        try await runCase("ladder-fail3", hdr: false, fps: 30, seconds: 3.6, options: o, forceFail: 3)
-        try await runCase("ladder-fail5", hdr: false, fps: 30, seconds: 3.6, options: o, forceFail: 5)
-        try await runCase("ladder-fail6-legacy", hdr: false, fps: 30, seconds: 3.6, options: o, forceFail: 6)
+        try await runCase("ladder-fail3", hdr: false, fps: 30, seconds: 6.5, options: o, forceFail: 3)
+        try await runCase("ladder-fail5", hdr: false, fps: 30, seconds: 6.5, options: o, forceFail: 5)
+        try await runCase("ladder-fail6-legacy", hdr: false, fps: 30, seconds: 6.5, options: o, forceFail: 6)
     }
 
     // MARK: Auto-cut really shortens a clip with a dead stretch
 
     func testAutoCutShortensClip() async throws {
-        let src = try fixture(hdr: false, fps: 30, seconds: 3.6)
+        let src = try fixture(hdr: false, fps: 30, seconds: 6.5)
         var withCut = CopyOptions(); withCut.strength = .medium; withCut.autoCut = true
         var noCut = withCut; noCut.autoCut = false
         let a = try await VideoProcessor().process(inputURL: src, options: withCut) { _ in }
