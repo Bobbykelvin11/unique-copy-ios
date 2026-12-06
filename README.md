@@ -14,3 +14,11 @@ randomized structure, synonym swaps; it remembers recent hooks and hashtag order
 captions rarely repeat). Copy or regenerate any time, including after export.
 
 Build: GitHub Actions (`build-ipa`) produces an **unsigned** IPA (release asset + artifact). Sign it with your own cert.
+
+## v2.1
+
+- New export engine: `AVAssetReader` + Core Image + `AVAssetWriter` (H.264 8-bit, AAC 192k) replaces `AVAssetExportSession`; HDR / Dolby Vision / HEVC 10-bit clips are tone-mapped to SDR BT.709.
+- Automatic fallback ladder (never just fails) and a **Copy error details** button (NSError domain / code / underlying error).
+- Clothing tint, optional Hook text, longer start trim, Auto cut of dead spots.
+- Much richer caption helper (works with no keywords, has Regenerate).
+- CI also runs an iOS-simulator XCTest job that exports synthetic SDR and HDR clips at every strength.

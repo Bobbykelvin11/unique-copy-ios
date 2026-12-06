@@ -7,7 +7,7 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "2.0.0"
+    MARKETING_VERSION: "2.1.0"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
     DEVELOPMENT_TEAM: ""
@@ -52,8 +52,27 @@ targets:
         SUPPORTS_MACCATALYST: NO
         GENERATE_INFOPLIST_FILE: NO
 
+  UniqueCopyTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: UniqueCopyTests
+    dependencies:
+      - target: UniqueCopy
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bobbymediaco.uniquecopy.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/UniqueCopy.app/UniqueCopy"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        CODE_SIGNING_ALLOWED: NO
+
 schemes:
   UniqueCopy:
     build:
       targets:
         UniqueCopy: all
+    test:
+      targets:
+        - UniqueCopyTests
