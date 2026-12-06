@@ -57,8 +57,10 @@ struct ContentView: View {
                         .buttonStyle(BigButton(color: hot, textColor: .white))
                         .disabled(model.pickedURL == nil || model.isWorking)
                         .opacity(model.pickedURL == nil || model.isWorking ? 0.4 : 1)
-                    Text("Auto keeps the subject in frame, mixes in fresh random changes (zoom, speed, color, grain, audio pitch, start trim) and saves the result to Photos. Best under about 60 seconds.")
+                    Text("Auto uses Strong mode: keeps the subject in frame, applies a fresh set of subtle changes, and saves the result to Photos. Best under about 60 seconds.")
                         .font(.system(size: 12)).foregroundColor(muted)
+
+                    CaptionHelperCard(model: model)
 
                     // Advanced
                     DisclosureGroup("Advanced") {
@@ -129,6 +131,29 @@ struct ContentView: View {
                             Button { showShare = true } label: { Text("Share / Save video") }
                                 .buttonStyle(BigButton(color: card, textColor: .white))
                                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(line))
+
+                            if !model.caption.isEmpty {
+                                Text(model.caption)
+                                    .font(.system(size: 14))
+                                    .foregroundColor(.white)
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(bg)
+                                    .cornerRadius(10)
+                                HStack(spacing: 10) {
+                                    Button { model.copyCaption() } label: {
+                                        Text(model.captionCopied ? "Copied ✓" : "Copy caption")
+                                    }
+                                    .buttonStyle(BigButton(color: accent))
+                                    Button { model.generateCaption() } label: { Text("Regenerate") }
+                                        .buttonStyle(BigButton(color: card, textColor: .white))
+                                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(line))
+                                }
+                            } else {
+                                Button { model.generateCaption() } label: { Text("Generate caption") }
+                                    .buttonStyle(BigButton(color: accent))
+                            }
+
                             Text(model.summary).font(.system(size: 12)).foregroundColor(muted)
                             Text("Tip: use a different caption, first line and sound on the second account too.")
                                 .font(.system(size: 12)).foregroundColor(muted)
@@ -149,6 +174,50 @@ struct ContentView: View {
         .sheet(isPresented: $showShare) {
             if let out = model.outputURL { ShareSheet(items: [out]) }
         }
+    }
+}
+
+struct CaptionHelperCard: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("CAPTION HELPER")
+                .font(.system(size: 12, weight: .semibold)).foregroundColor(muted)
+            Text("Type a few keywords, then generate a fresh caption and hashtags. Each tap comes out differently.")
+                .font(.system(size: 12)).foregroundColor(muted)
+            TextField("Keywords (comma or space separated)", text: $model.keywords)
+                .foregroundColor(.white)
+                .padding(10)
+                .background(bg)
+                .cornerRadius(10)
+                .disableAutocorrection(true)
+                .textInputAutocapitalization(.never)
+            HStack(spacing: 10) {
+                Button { model.generateCaption() } label: { Text("Generate") }
+                    .buttonStyle(BigButton(color: accent))
+                if !model.caption.isEmpty {
+                    Button { model.generateCaption() } label: { Text("Regenerate") }
+                        .buttonStyle(BigButton(color: card, textColor: .white))
+                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(line))
+                }
+            }
+            if !model.caption.isEmpty {
+                Text(model.caption)
+                    .font(.system(size: 14))
+                    .foregroundColor(.white)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(bg)
+                    .cornerRadius(10)
+                Button { model.copyCaption() } label: {
+                    Text(model.captionCopied ? "Copied ✓" : "Copy caption")
+                }
+                .buttonStyle(BigButton(color: accent))
+            }
+        }
+        .padding(16).background(card).cornerRadius(16)
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(line))
     }
 }
 

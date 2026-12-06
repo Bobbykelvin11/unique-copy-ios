@@ -74,14 +74,17 @@ jobs:
           cd ipa
           zip -qry ../UniqueCopy-unsigned.ipa Payload
           cd ..
-          ls -lh UniqueCopy-unsigned.ipa
+          cp UniqueCopy-unsigned.ipa UniqueCopy-v2-unsigned.ipa
+          ls -lh UniqueCopy-unsigned.ipa UniqueCopy-v2-unsigned.ipa
           unzip -l UniqueCopy-unsigned.ipa | head -30
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: UniqueCopy-ipa
-          path: UniqueCopy-unsigned.ipa
+          path: |
+            UniqueCopy-unsigned.ipa
+            UniqueCopy-v2-unsigned.ipa
           if-no-files-found: error
 
       - name: Publish release
@@ -89,8 +92,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="build-${{ github.run_number }}"
-          gh release create "$TAG" UniqueCopy-unsigned.ipa --title "Unique Copy $TAG (unsigned IPA)" \
-            --notes "Unsigned IPA. Sign with your own certificate (zsign / Sideloadly / AltStore) before installing." --latest
+          gh release create "$TAG" UniqueCopy-unsigned.ipa UniqueCopy-v2-unsigned.ipa \
+            --title "Unique Copy v2 $TAG (unsigned IPA)" \
+            --notes "v2 unsigned IPA (Strong mode, caption helper). Sign with your own certificate (zsign / Sideloadly / AltStore) before installing." --latest
 
       - name: Upload logs
         if: always()

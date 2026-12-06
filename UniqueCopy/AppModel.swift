@@ -16,6 +16,10 @@ final class AppModel: ObservableObject {
     @Published var savedToPhotos = false
     @Published var saveMessage: String?
 
+    @Published var keywords: String = ""
+    @Published var caption: String = ""
+    @Published var captionCopied = false
+
     private let processor = VideoProcessor()
 
     func didPick(url: URL?, error: String?) {
@@ -34,9 +38,9 @@ final class AppModel: ObservableObject {
         if secs.isFinite && secs > 90 { pickedInfo += "\nLong video — export may take a while." }
     }
 
-    /// One-tap mode: Medium strength, grain on, no mirror, subject-aware framing, auto-saves to Photos.
+    /// One-tap mode: Strong strength, grain on, no mirror, subject-aware framing, auto-saves to Photos.
     func startAuto() {
-        options = CopyOptions(strength: .medium, noise: true, mirror: false)
+        options = CopyOptions(strength: .strong, noise: true, mirror: false)
         start()
     }
 
@@ -59,11 +63,15 @@ final class AppModel: ObservableObject {
                 }
                 outputURL = result.url
                 let p = result.params
-                summary = String(format: "Done in %ds · %dx%d · zoom %.1f%% · speed %.3fx",
-                                 Int(Date().timeIntervalSince(t0)), Int(result.size.width), Int(result.size.height),
-                                 Double(p.zoom - 1) * 100, p.speed)
+                var bits = [String(format: "Done in %ds", Int(Date().timeIntervalSince(t0))),
+                            String(format: "%dx%d", Int(result.size.width), Int(result.size.height)),
+                            String(format: "zoom %.1f%%", Double(p.zoom - 1) * 100),
+                            String(format: "speed %.3fx", p.speed)]
+                bits.append(contentsOf: result.notes)
+                summary = bits.joined(separator: " · ")
                 progress = 1
                 status = "Done"
+                if caption.isEmpty { generateCaption() }
                 await saveToPhotos()
             } catch {
                 errorText = error.localizedDescription
@@ -72,6 +80,17 @@ final class AppModel: ObservableObject {
             isWorking = false
             UIApplication.shared.isIdleTimerDisabled = false
         }
+    }
+
+    func generateCaption() {
+        caption = CaptionGenerator.generate(keywords: keywords)
+        captionCopied = false
+    }
+
+    func copyCaption() {
+        guard !caption.isEmpty else { return }
+        UIPasteboard.general.string = caption
+        captionCopied = true
     }
 
     func saveToPhotos() async {
