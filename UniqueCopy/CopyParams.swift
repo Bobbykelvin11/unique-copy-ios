@@ -12,11 +12,15 @@ struct CopyOptions {
     var strength: Strength = .strong
     var noise: Bool = true
     var mirror: Bool = false
+    var clothingTint: Bool = true
+    var autoCut: Bool = true
+    var hookText: Bool = false
+    var hookString: String = ""
 }
 
 /// One randomized set of subtle changes. Every run draws a fresh set.
 struct CopyParams {
-    var zoom: CGFloat          // aesthetic zoom; rotation coverage is added later
+    var zoom: CGFloat          // final zoom (rotation coverage already included by the processor)
     var offsetX: CGFloat       // 0...1 position of the crop window inside the zoomed frame
     var offsetY: CGFloat
     var speed: Double          // 0.98 ... 1.02  (audio follows, so pitch moves by about the same %)
@@ -34,6 +38,9 @@ struct CopyParams {
     var nudgeFrameRate: Bool
     var dropFrameCount: Int
     var enhanceAudio: Bool
+    // Clothing tint (applied only if a person is found)
+    var tintHue: CGFloat       // radians, 8–18° either way
+    var tintSat: CGFloat       // saturation multiplier close to 1
 
     static func random(for o: CopyOptions, subject: CGRect? = nil) -> CopyParams {
         func r(_ a: Double, _ b: Double) -> Double { Double.random(in: a...b) }
@@ -54,7 +61,8 @@ struct CopyParams {
             grain = 0.015
         case .strong:
             zoom = r(0.02, 0.04); speedDev = r(0.010, 0.020)
-            bright = 0.025; contr = 0.025; sat = 0.035; hue = 3.0; trim = r(0.08, 0.20)
+            bright = 0.025; contr = 0.025; sat = 0.035; hue = 3.0
+            trim = r(0.15, 0.60)          // varied opening frame (capped at 5% of the clip later)
             grain = 0.015
         }
         let strong = (o.strength == .strong)
@@ -77,7 +85,9 @@ struct CopyParams {
             vignette: strong ? r(0.12, 0.22) : 0,
             nudgeFrameRate: strong,
             dropFrameCount: strong ? Int.random(in: 2...5) : 0,
-            enhanceAudio: strong
+            enhanceAudio: strong,
+            tintHue: CGFloat(sign() * r(8, 18) * Double.pi / 180),
+            tintSat: CGFloat(1 + sign() * r(0.03, 0.08))
         )
     }
 }
@@ -89,12 +99,13 @@ enum FramePlanner {
 
     static func choose(zoom: CGFloat, subject: CGRect?, minZoom: CGFloat = 1.02) -> Choice {
         func rnd(_ a: Double, _ b: Double) -> CGFloat { CGFloat(Double.random(in: min(a, b)...max(a, b))) }
-        let fallback = Choice(zoom: zoom, offsetX: rnd(0.25, 0.75), offsetY: rnd(0.25, 0.75))
+        let floorZ = max(minZoom, 1.02)
+        let startZ = max(zoom, floorZ)
+        let fallback = Choice(zoom: startZ, offsetX: rnd(0.3, 0.7), offsetY: rnd(0.3, 0.7))
         guard let s = subject, s.width > 0, s.height > 0 else { return fallback }
         let margin: CGFloat = 0.01
-        let floorZ = max(minZoom, 1.02)
 
-        var z = zoom
+        var z = startZ
         while z >= floorZ - 0.0001 {
             if let ox = pick(z: z, lo: s.minX - margin, hi: s.maxX + margin),
                let oy = pick(z: z, lo: s.minY - margin, hi: s.maxY + margin) {
@@ -102,7 +113,6 @@ enum FramePlanner {
             }
             z -= 0.01
         }
-        // subject too big / too close to the edges: keep the minimum zoom centered on the subject
         let z0 = floorZ
         func center(_ mid: CGFloat) -> CGFloat {
             let left = mid - 0.5 / z0
