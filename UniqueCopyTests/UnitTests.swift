@@ -1,0 +1,133 @@
+import XCTest
+import CoreGraphics
+@testable import UniqueCopy
+
+final class UnitTests: XCTestCase {
+
+    // MARK: Auto cut analysis
+
+    func synthPCM(seconds: Double, speaking: (Double) -> Bool, sr: Double = 44100) -> PCMAudio {
+        let n = Int(seconds * sr)
+        var x = [Float](repeating: 0, count: n)
+        for i in 0..<n {
+            let t = Double(i) / sr
+            if speaking(t) { x[i] = Float(0.3 * sin(2 * .pi * 300 * t) * (0.7 + 0.3 * sin(2 * .pi * 4 * t))) }
+        }
+        return PCMAudio(channels: [x], sampleRate: sr, startTime: 0)
+    }
+
+    func testAutoCut_removesSilenceWithPadding() {
+        let pcm = synthPCM(seconds: 5) { !($0 >= 1.5 && $0 < 3.0) }
+        let motion = MotionTrack(times: stride(from: 0.0, to: 5.0, by: 0.25).map { $0 },
+                                 diffs: stride(from: 0.0, to: 5.0, by: 0.25).map { ($0 >= 1.5 && $0 < 3.0) ? 0.2 : 9 })
+        let plan = AutoCut.plan(pcm: pcm, start: 0.1, end: 5.0, motion: motion)
+        Report.log("UNIT autocut: removed \(plan.removed.map { String(format: "%.2f-%.2f", $0.start, $0.end) }) kept \(plan.kept.count)")
+        XCTAssertEqual(plan.removed.count, 1)
+        let r = plan.removed[0]
+        XCTAssertEqual(r.start, 1.5 + AutoCut.pad, accuracy: 0.12)
+        XCTAssertEqual(r.end, 3.0 - AutoCut.pad, accuracy: 0.12)
+        XCTAssertEqual(plan.kept.count, 2)
+    }
+
+    func testAutoCut_nothingWhenMusicThroughout() {
+        let pcm = synthPCM(seconds: 6) { _ in true }
+        let plan = AutoCut.plan(pcm: pcm, start: 0.1, end: 6.0, motion: nil)
+        XCTAssertTrue(plan.removed.isEmpty)
+    }
+
+    func testAutoCut_neverRemovesMoreThan30Percent() {
+        let pcm = synthPCM(seconds: 12) { $0 < 1.0 || ($0 >= 6.0 && $0 < 7.0) }     // mostly silence
+        let plan = AutoCut.plan(pcm: pcm, start: 0.1, end: 12.0, motion: nil)
+        Report.log("UNIT autocut cap: removed \(String(format: "%.2f", plan.removedSeconds))s of 11.9s")
+        XCTAssertLessThanOrEqual(plan.removedSeconds, 11.9 * 0.30 + 0.001)
+    }
+
+    func testAutoCut_shortSilenceWithMotionIsKept() {
+        let pcm = synthPCM(seconds: 5) { !($0 >= 2.0 && $0 < 2.6) }          // 0.6 s pause, but lots of motion
+        let motion = MotionTrack(times: stride(from: 0.0, to: 5.0, by: 0.25).map { $0 }, diffs: Array(repeating: 12, count: 20))
+        let plan = AutoCut.plan(pcm: pcm, start: 0.1, end: 5.0, motion: motion)
+        XCTAssertTrue(plan.removed.isEmpty)
+    }
+
+    // MARK: Clothing mask (skin + face excluded, clothes kept)
+
+    func testClothesMask_keepsShirtDropsSkinAndFace() {
+        let w = 64, h = 64
+        var bgra = [UInt8](repeating: 0, count: w * h * 4)
+        var person = [UInt8](repeating: 0, count: w * h)
+        for y in 0..<h { for x in 0..<w {
+            let i = y * w + x
+            let inPerson = x > 12 && x < 52 && y > 8
+            if inPerson { person[i] = 255 }
+            var (r, g, b): (UInt8, UInt8, UInt8) = (20, 20, 20)
+            if inPerson {
+                if y < 24 { (r, g, b) = (224, 172, 105) }      // head / skin
+                else if x > 44 { (r, g, b) = (224, 172, 105) } // arm skin
+                else { (r, g, b) = (30, 60, 200) }             // blue shirt
+            }
+            bgra[i * 4] = b; bgra[i * 4 + 1] = g; bgra[i * 4 + 2] = r; bgra[i * 4 + 3] = 255
+        } }
+        // face rect (Vision coords: origin bottom-left): head occupies image rows 8...24 (top-left coords)
+        let face = CGRect(x: 0.30, y: 1 - 24.0 / 64, width: 0.40, height: 16.0 / 64)
+        let m = ClothingTinter.clothesMask(bgra: bgra, w: w, h: h, person: person, faces: [face])
+        let shirt = Int(m[40 * w + 28])
+        let skinArm = Int(m[40 * w + 48])
+        let head = Int(m[16 * w + 32])
+        let background = Int(m[40 * w + 4])
+        Report.log("UNIT clothes mask: shirt \(shirt) arm \(skinArm) head \(head) bg \(background)")
+        XCTAssertGreaterThan(shirt, 200)
+        XCTAssertLessThan(skinArm, 60)
+        XCTAssertLessThan(head, 40)
+        XCTAssertLessThan(background, 10)
+    }
+
+    // MARK: Caption grammar / variety
+
+    func testCaptions_areCompleteAndVaried() {
+        let keywordSets = ["", "travel", "gym, fitness motivation", "cats dogs"]
+        var lastHook = ""
+        var seenHooks = Set<String>()
+        var samples: [String] = []
+        for _ in 0..<1500 {
+            for kws in keywordSets {
+                let cap = CaptionGenerator.generate(keywords: kws)
+                XCTAssertFalse(cap.contains("{"), "placeholder left: \(cap)")
+                XCTAssertFalse(cap.contains("  "), "double space: \(cap)")
+                let lines = cap.components(separatedBy: "\n").filter { !$0.isEmpty }
+                let tagLines = lines.filter { $0.hasPrefix("#") }
+                XCTAssertEqual(tagLines.count, 1, "one hashtag line: \(cap)")
+                let tags = tagLines[0].split(separator: " ").map(String.init)
+                XCTAssertTrue((4...8).contains(tags.count), "4-8 hashtags: \(cap)")
+                XCTAssertEqual(Set(tags).count, tags.count, "unique hashtags: \(cap)")
+                for l in lines where !l.hasPrefix("#") {
+                    let trimmed = l.trimmingCharacters(in: .whitespaces)
+                    // every text line must end with sentence punctuation, an emoji, or be a complete sentence + emoji
+                    let ok = trimmed.hasSuffix(".") || trimmed.hasSuffix("?") || trimmed.hasSuffix("!") || trimmed.hasSuffix("…")
+                        || (trimmed.unicodeScalars.last(where: { $0.value != 0xFE0F && $0.value != 0x200D })?.properties.isEmoji ?? false)
+                    XCTAssertTrue(ok, "line is not a complete sentence: '\(trimmed)' in \(cap)")
+                    XCTAssertGreaterThan(trimmed.split(separator: " ").count, 2, "too short: '\(trimmed)'")
+                }
+                XCTAssertNotEqual(CaptionGenerator.lastHook, lastHook, "consecutive hooks must differ")
+                lastHook = CaptionGenerator.lastHook
+                seenHooks.insert(lastHook)
+                if samples.count < 6 && kws.isEmpty { samples.append(cap) }
+            }
+        }
+        Report.log("UNIT captions: 6000 generated, distinct hooks used \(seenHooks.count)")
+        for s in samples { Report.log("UNIT caption sample (no keywords):\n" + s + "\n---") }
+        XCTAssertGreaterThan(seenHooks.count, 40)
+    }
+
+    func testFramePlanner_subjectStaysInside() {
+        let subject = CGRect(x: 0.35, y: 0.3, width: 0.3, height: 0.4)
+        for _ in 0..<500 {
+            let c = FramePlanner.choose(zoom: 1.04, subject: subject)
+            let z = c.zoom
+            let left = (z - 1) * c.offsetX / z, bottom = (z - 1) * c.offsetY / z
+            XCTAssertLessThanOrEqual(left, subject.minX + 0.0001)
+            XCTAssertGreaterThanOrEqual(left + 1 / z, subject.maxX - 0.0001)
+            XCTAssertLessThanOrEqual(bottom, subject.minY + 0.0001)
+            XCTAssertGreaterThanOrEqual(bottom + 1 / z, subject.maxY - 0.0001)
+        }
+    }
+}

@@ -57,7 +57,7 @@ struct ContentView: View {
                         .buttonStyle(BigButton(color: hot, textColor: .white))
                         .disabled(model.pickedURL == nil || model.isWorking)
                         .opacity(model.pickedURL == nil || model.isWorking ? 0.4 : 1)
-                    Text("Auto uses Strong mode: keeps the subject in frame, applies a fresh set of subtle changes, and saves the result to Photos. Best under about 60 seconds.")
+                    Text("Auto uses Strong mode: keeps the subject in frame, applies a fresh set of subtle changes (including clothing tint and dead-spot cuts), and saves the result to Photos. Best under about 60 seconds.")
                         .font(.system(size: 12)).foregroundColor(muted)
 
                     CaptionHelperCard(model: model)
@@ -88,6 +88,37 @@ struct ContentView: View {
                                 }
                             }.tint(accent)
 
+                            Toggle(isOn: $model.options.clothingTint) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Clothing tint").foregroundColor(.white)
+                                    Text("Slightly shifts the color of clothes only (skin and face untouched). Skipped if no person is found.")
+                                        .font(.system(size: 12)).foregroundColor(muted)
+                                }
+                            }.tint(accent)
+
+                            Toggle(isOn: $model.options.autoCut) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Auto cut dead spots").foregroundColor(.white)
+                                    Text("Removes long quiet, motionless stretches (never more than 30%).")
+                                        .font(.system(size: 12)).foregroundColor(muted)
+                                }
+                            }.tint(accent)
+
+                            Toggle(isOn: $model.options.hookText) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Hook text on the first 2 seconds").foregroundColor(.white)
+                                    Text("Off by default. Burned in with a soft fade in and out.")
+                                        .font(.system(size: 12)).foregroundColor(muted)
+                                }
+                            }.tint(accent)
+                            if model.options.hookText {
+                                TextField("Hook text", text: $model.hookText)
+                                    .foregroundColor(.white)
+                                    .padding(10)
+                                    .background(bg)
+                                    .cornerRadius(10)
+                            }
+
                             Button { model.start() } label: { Text("Make copy with these settings") }
                                 .buttonStyle(BigButton(color: accent))
                                 .disabled(model.pickedURL == nil || model.isWorking)
@@ -113,7 +144,16 @@ struct ContentView: View {
                     }
 
                     if let err = model.errorText {
-                        Text(err).font(.system(size: 14)).foregroundColor(Color(red: 1, green: 0.48, blue: 0.56))
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(err).font(.system(size: 14)).foregroundColor(Color(red: 1, green: 0.48, blue: 0.56))
+                            if !model.errorDetails.isEmpty {
+                                Button { model.copyErrorDetails() } label: {
+                                    Text(model.detailsCopied ? "Copied ✓" : "Copy error details")
+                                }
+                                .buttonStyle(BigButton(color: card, textColor: .white))
+                                .overlay(RoundedRectangle(cornerRadius: 14).stroke(line))
+                            }
+                        }
                     }
 
                     if let out = model.outputURL {
@@ -155,6 +195,16 @@ struct ContentView: View {
                             }
 
                             Text(model.summary).font(.system(size: 12)).foregroundColor(muted)
+                            if !model.levelNote.isEmpty {
+                                Text(model.levelNote).font(.system(size: 12)).foregroundColor(muted)
+                            }
+                            if !model.errorDetails.isEmpty && model.errorText == nil {
+                                Button { model.copyErrorDetails() } label: {
+                                    Text(model.detailsCopied ? "Copied ✓" : "Copy error details")
+                                }
+                                .buttonStyle(BigButton(color: card, textColor: .white))
+                                .overlay(RoundedRectangle(cornerRadius: 14).stroke(line))
+                            }
                             Text("Tip: use a different caption, first line and sound on the second account too.")
                                 .font(.system(size: 12)).foregroundColor(muted)
                         }
