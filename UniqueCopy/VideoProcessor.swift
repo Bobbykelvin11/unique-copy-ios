@@ -83,6 +83,11 @@ final class VideoProcessor {
             request.finish(with: Self.render(request.sourceImage, p), context: nil)
         }
         vc.renderSize = size
+        // keep the original frame rate
+        let nominal = (try? await srcV.load(.nominalFrameRate)) ?? 0
+        if nominal > 1 {
+            vc.frameDuration = CMTime(value: 1000, timescale: CMTimeScale((Double(nominal) * 1000).rounded()))
+        }
 
         // --- Export H.264 + AAC .mp4 ------------------------------------------------------------
         let outURL = Self.randomOutputURL()
