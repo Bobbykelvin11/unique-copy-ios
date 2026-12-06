@@ -1,0 +1,7 @@
+*.xcodeproj/
+DerivedData/
+.build/
+UniqueCopy/Assets.xcassets/AppIcon.appiconset/*.png
+build-output/
+*.ipa
+.DS_Store
