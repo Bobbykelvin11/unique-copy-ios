@@ -34,6 +34,12 @@ final class AppModel: ObservableObject {
         if secs.isFinite && secs > 90 { pickedInfo += "\nLong video — export may take a while." }
     }
 
+    /// One-tap mode: Medium strength, grain on, no mirror, subject-aware framing, auto-saves to Photos.
+    func startAuto() {
+        options = CopyOptions(strength: .medium, noise: true, mirror: false)
+        start()
+    }
+
     func start() {
         guard let input = pickedURL, !isWorking else { return }
         isWorking = true
@@ -42,7 +48,7 @@ final class AppModel: ObservableObject {
         savedToPhotos = false
         saveMessage = nil
         progress = 0
-        status = "Processing… keep the app open"
+        status = "Finding the subject, then processing… keep the app open"
         let opts = options
         let t0 = Date()
         UIApplication.shared.isIdleTimerDisabled = true

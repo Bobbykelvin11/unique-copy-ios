@@ -27,7 +27,7 @@ struct CopyParams {
     var noiseAlpha: CGFloat    // 0 = off
     var mirror: Bool
 
-    static func random(for o: CopyOptions) -> CopyParams {
+    static func random(for o: CopyOptions, subject: CGRect? = nil) -> CopyParams {
         func r(_ a: Double, _ b: Double) -> Double { Double.random(in: a...b) }
         func sign() -> Double { Bool.random() ? 1 : -1 }
 
@@ -40,10 +40,12 @@ struct CopyParams {
         let hue = light ? 3.0 : 6.0
         let trim = light ? r(0.05, 0.12) : r(0.08, 0.20)
 
+        let frame = FramePlanner.choose(zoom: CGFloat(1 + zoom), subject: subject)
+
         return CopyParams(
-            zoom: CGFloat(1 + zoom),
-            offsetX: CGFloat(r(0.25, 0.75)),
-            offsetY: CGFloat(r(0.25, 0.75)),
+            zoom: frame.zoom,
+            offsetX: frame.offsetX,
+            offsetY: frame.offsetY,
             speed: 1 + sign() * speedDev,
             trim: trim,
             brightness: sign() * r(bright * 0.3, bright),
@@ -53,5 +55,46 @@ struct CopyParams {
             noiseAlpha: o.noise ? CGFloat(light ? 0.02 : 0.035) : 0,
             mirror: o.mirror
         )
+    }
+}
+
+/// Chooses the zoom/crop window so the detected subject (normalized rect, origin bottom-left like Core Image)
+/// stays fully inside the cropped frame whenever that is possible.
+enum FramePlanner {
+    struct Choice { var zoom: CGFloat; var offsetX: CGFloat; var offsetY: CGFloat }
+
+    static func choose(zoom: CGFloat, subject: CGRect?) -> Choice {
+        func rnd(_ a: Double, _ b: Double) -> CGFloat { CGFloat(Double.random(in: min(a, b)...max(a, b))) }
+        let fallback = Choice(zoom: zoom, offsetX: rnd(0.25, 0.75), offsetY: rnd(0.25, 0.75))
+        guard let s = subject, s.width > 0, s.height > 0 else { return fallback }
+        let margin: CGFloat = 0.01
+
+        // try the requested zoom first, then smaller ones
+        var z = zoom
+        while z >= 1.02 - 0.0001 {
+            if let ox = pick(z: z, lo: s.minX - margin, hi: s.maxX + margin),
+               let oy = pick(z: z, lo: s.minY - margin, hi: s.maxY + margin) {
+                return Choice(zoom: z, offsetX: ox, offsetY: oy)
+            }
+            z -= 0.01
+        }
+        // subject too big / too close to the edges: keep a minimal 2% zoom centered on the subject
+        let z0: CGFloat = 1.02
+        func center(_ mid: CGFloat) -> CGFloat {
+            let left = mid - 0.5 / z0
+            let maxLeft = (z0 - 1) / z0
+            return min(max(left, 0), maxLeft) * z0 / (z0 - 1)
+        }
+        return Choice(zoom: z0, offsetX: center(s.midX), offsetY: center(s.midY))
+    }
+
+    /// window covers [left, left + 1/z] in source-normalized coords; left is in [0, (z-1)/z].
+    private static func pick(z: CGFloat, lo: CGFloat, hi: CGFloat) -> CGFloat? {
+        let maxLeft = (z - 1) / z
+        let minL = max(0, hi - 1 / z)
+        let maxL = min(maxLeft, lo)
+        guard minL <= maxL else { return nil }
+        let left = CGFloat.random(in: minL...maxL)
+        return min(max(left * z / (z - 1), 0), 1)
     }
 }

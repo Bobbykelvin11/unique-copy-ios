@@ -52,42 +52,52 @@ struct ContentView: View {
                     .padding(16).background(card).cornerRadius(16)
                     .overlay(RoundedRectangle(cornerRadius: 16).stroke(line))
 
-                    // Options
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("STRENGTH")
-                            .font(.system(size: 12, weight: .semibold)).foregroundColor(muted)
-                        Picker("Strength", selection: $model.options.strength) {
-                            ForEach(Strength.allCases) { Text($0.rawValue).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
-
-                        Toggle(isOn: $model.options.noise) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Add tiny film grain").foregroundColor(.white)
-                                Text("Invisible at normal viewing, changes every frame.")
-                                    .font(.system(size: 12)).foregroundColor(muted)
-                            }
-                        }.tint(accent)
-
-                        Toggle(isOn: $model.options.mirror) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Mirror horizontally").foregroundColor(.white)
-                                Text("Off by default. Any text in the video will appear flipped.")
-                                    .font(.system(size: 12)).foregroundColor(muted)
-                            }
-                        }.tint(accent)
-
-                        Text("⏱ Best under about 60 seconds. Longer videos take longer to export — keep the app open.")
-                            .font(.system(size: 13)).foregroundColor(Color(red: 1, green: 0.81, blue: 0.42))
-                    }
-                    .padding(16).background(card).cornerRadius(16)
-                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(line))
-                    .disabled(model.isWorking)
-
-                    Button { model.start() } label: { Text("Make unique copy") }
+                    // One-tap flow
+                    Button { model.startAuto() } label: { Text("✨  Auto — make unique copy") }
                         .buttonStyle(BigButton(color: hot, textColor: .white))
                         .disabled(model.pickedURL == nil || model.isWorking)
                         .opacity(model.pickedURL == nil || model.isWorking ? 0.4 : 1)
+                    Text("Auto keeps the subject in frame, mixes in fresh random changes (zoom, speed, color, grain, audio pitch, start trim) and saves the result to Photos. Best under about 60 seconds.")
+                        .font(.system(size: 12)).foregroundColor(muted)
+
+                    // Advanced
+                    DisclosureGroup("Advanced") {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("STRENGTH")
+                                .font(.system(size: 12, weight: .semibold)).foregroundColor(muted)
+                            Picker("Strength", selection: $model.options.strength) {
+                                ForEach(Strength.allCases) { Text($0.rawValue).tag($0) }
+                            }
+                            .pickerStyle(.segmented)
+
+                            Toggle(isOn: $model.options.noise) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Add tiny film grain").foregroundColor(.white)
+                                    Text("Invisible at normal viewing, changes every frame.")
+                                        .font(.system(size: 12)).foregroundColor(muted)
+                                }
+                            }.tint(accent)
+
+                            Toggle(isOn: $model.options.mirror) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Mirror horizontally").foregroundColor(.white)
+                                    Text("Off by default. Any text in the video will appear flipped.")
+                                        .font(.system(size: 12)).foregroundColor(muted)
+                                }
+                            }.tint(accent)
+
+                            Button { model.start() } label: { Text("Make copy with these settings") }
+                                .buttonStyle(BigButton(color: accent))
+                                .disabled(model.pickedURL == nil || model.isWorking)
+                                .opacity(model.pickedURL == nil || model.isWorking ? 0.4 : 1)
+                        }
+                        .padding(.top, 10)
+                    }
+                    .accentColor(accent)
+                    .foregroundColor(.white)
+                    .padding(16).background(card).cornerRadius(16)
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(line))
+                    .disabled(model.isWorking)
 
                     if model.isWorking || model.status == "Failed" {
                         VStack(alignment: .leading, spacing: 8) {

@@ -2,6 +2,8 @@ import Foundation
 import AVFoundation
 import CoreImage
 import CoreMedia
+import Vision
+import UIKit
 
 enum ProcessorError: LocalizedError {
     case noVideo
@@ -29,8 +31,12 @@ final class VideoProcessor {
                  options: CopyOptions,
                  progress: @escaping (Double) -> Void) async throws -> ProcessResult {
 
-        let params = CopyParams.random(for: options)
         let asset = AVURLAsset(url: inputURL)
+        progress(0.01)
+        // On-device Apple Vision: find where the subject is so the crop keeps it in frame.
+        let subject = await SubjectDetector.detect(asset: asset)
+        let params = CopyParams.random(for: options, subject: subject)
+        progress(0.05)
 
         let duration = try await asset.load(.duration)
         guard let srcV = try await asset.loadTracks(withMediaType: .video).first else { throw ProcessorError.noVideo }
@@ -165,7 +171,7 @@ final class VideoProcessor {
 
         let poller = Task {
             while !Task.isCancelled {
-                progress(Double(session.progress))
+                progress(0.05 + 0.95 * Double(session.progress))
                 try? await Task.sleep(nanoseconds: 200_000_000)
             }
         }
@@ -203,5 +209,50 @@ final class VideoProcessor {
     private static func even(_ v: CGFloat) -> CGFloat {
         let n = Int((v / 2).rounded()) * 2
         return CGFloat(max(2, n))
+    }
+}
+
+
+// MARK: - Subject detection (Apple Vision, on device, free)
+
+enum SubjectDetector {
+    /// Samples a few frames and returns the union of the people / faces / salient regions found
+    /// as a normalized rect (origin bottom-left). Returns nil if nothing useful was found.
+    static func detect(asset: AVURLAsset) async -> CGRect? {
+        await Task.detached(priority: .userInitiated) { () -> CGRect? in
+            let seconds = asset.duration.seconds
+            guard seconds.isFinite, seconds > 0 else { return nil }
+            let gen = AVAssetImageGenerator(asset: asset)
+            gen.appliesPreferredTrackTransform = true
+            gen.maximumSize = CGSize(width: 640, height: 640)
+            gen.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
+            gen.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
+
+            var union: CGRect?
+            for f in [0.1, 0.3, 0.5, 0.7, 0.9] {
+                let t = CMTime(seconds: seconds * f, preferredTimescale: 600)
+                guard let cg = try? gen.copyCGImage(at: t, actualTime: nil) else { continue }
+                if let r = subjectRect(in: cg) { union = union.map { $0.union(r) } ?? r }
+            }
+            return union
+        }.value
+    }
+
+    private static func subjectRect(in image: CGImage) -> CGRect? {
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        let faces = VNDetectFaceRectanglesRequest()
+        let humans = VNDetectHumanRectanglesRequest()
+        let saliency = VNGenerateAttentionBasedSaliencyImageRequest()
+        try? handler.perform([faces, humans, saliency])
+
+        var boxes: [CGRect] = []
+        boxes += (humans.results ?? []).map { $0.boundingBox }
+        boxes += (faces.results ?? []).map { $0.boundingBox }
+        if boxes.isEmpty {
+            boxes += (saliency.results?.first?.salientObjects ?? []).map { $0.boundingBox }
+        }
+        guard var u = boxes.first else { return nil }
+        for b in boxes.dropFirst() { u = u.union(b) }
+        return u
     }
 }
