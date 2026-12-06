@@ -83,12 +83,47 @@ final class PipelineTests: XCTestCase {
             try? FileManager.default.copyItem(at: r.url, to: dest)
             let desc = try await validate(r.url, label: name)
             Report.log("PASS \(name): level \(r.levelIndex) (\(r.levelName)) in \(String(format: "%.1f", secs))s | \(desc) | notes: \(r.notes.joined(separator: "; "))")
+            if let s = r.stats {
+                Report.log("   stats: reader=\(s.readerVariant) frames written \(s.framesWritten) dropped \(s.framesDropped) tintFrames \(s.tintFrames) refreshes \(s.tintRefreshes) visionSec \(String(format: "%.2f", s.tintVisionSeconds)) encodeSec \(String(format: "%.2f", s.seconds))")
+                for a in s.readerAttempts { Report.log("   reader attempt: \(a)") }
+            }
             for l in r.log { Report.log("   attempt log: \(l)") }
             if let e = expectLevel { XCTAssertEqual(r.levelIndex, e, "\(name): ladder level") }
         } catch {
             let details = (error as? ProcessorError)?.details ?? describeError(error)
             Report.log("FAIL \(name): \(details)")
             XCTFail("\(name): \(details)")
+        }
+    }
+
+    // MARK: Reader set-up diagnostics (which reader variants work on SDR and HDR sources)
+
+    func testReaderVariants() throws {
+        for hdr in [false, true] {
+            let src: URL
+            do { src = try fixture(hdr: hdr, fps: hdr ? 60 : 30, seconds: hdr ? 2.5 : 3.6) } catch { throw XCTSkip("fixture \(error)") }
+            let asset = AVURLAsset(url: src)
+            let srcV = try XCTUnwrap(asset.tracks(withMediaType: .video).first)
+            let size = CGSize(width: 360, height: 640)
+            for v in 0..<ReEncoder.readerVariantCount {
+                do {
+                    let s = try ReEncoder.makeReader(asset: asset, srcV: srcV, size: size, start: 0, end: 2.0, variant: v)
+                    let ok = s.reader.startReading()
+                    var frame = "-"
+                    var count = 0
+                    if ok {
+                        while let sb = s.output.copyNextSampleBuffer() {
+                            if count == 0, let ib = CMSampleBufferGetImageBuffer(sb) {
+                                frame = "\(CVPixelBufferGetWidth(ib))x\(CVPixelBufferGetHeight(ib)) fmt \(CVPixelBufferGetPixelFormatType(ib))"
+                            }
+                            count += 1
+                        }
+                    }
+                    Report.log("READER \(hdr ? "HDR" : "SDR") variant \(v) [\(s.variant)]: startReading=\(ok) frames=\(count) first=\(frame) status=\(s.reader.status.rawValue) err=\(ok ? "-" : describeError(s.reader.error))")
+                } catch {
+                    Report.log("READER \(hdr ? "HDR" : "SDR") variant \(v): threw \(describeError(error))")
+                }
+            }
         }
     }
 

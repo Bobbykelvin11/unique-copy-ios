@@ -85,6 +85,8 @@ struct EncodeStats {
     var tintVisionSeconds = 0.0
     var seconds = 0.0
     var audioWritten = false
+    var readerVariant = ""
+    var readerAttempts: [String] = []
 }
 
 // MARK: - Reader -> Core Image -> Writer
@@ -100,24 +102,30 @@ enum ReEncoder {
 
         let W = Int(plan.size.width), H = Int(plan.size.height)
 
-        // ---- reader: decodes ANY source (HEVC, 10-bit HDR, Dolby Vision) to 8-bit BT.709 SDR, upright ----
-        let vcomp = AVMutableVideoComposition(propertiesOf: asset)
-        vcomp.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
-        vcomp.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
-        vcomp.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
-        vcomp.renderSize = CGSize(width: W, height: H)
-
-        let reader = try AVAssetReader(asset: asset)
-        reader.timeRange = CMTimeRange(start: CMTime(seconds: max(0, firstKept.start - 0.05), preferredTimescale: 600),
-                                       end: CMTime(seconds: lastKept.end + 0.05, preferredTimescale: 600))
-        let vOut = AVAssetReaderVideoCompositionOutput(
-            videoTracks: [srcV],
-            videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()])
-        vOut.videoComposition = vcomp
-        vOut.alwaysCopiesSampleData = false
-        guard reader.canAdd(vOut) else { throw PipelineError.reader("cannot add video output") }
-        reader.add(vOut)
+        // ---- reader: decodes ANY source (HEVC, 10-bit HDR, Dolby Vision) to 8-bit SDR, upright ----
+        // Several reader set-ups are tried in order; the first one whose startReading() succeeds is used.
+        var readerAttempts: [String] = []
+        var setup: ReaderSetup?
+        for variant in 0..<readerVariantCount {
+            do {
+                let s = try makeReader(asset: asset, srcV: srcV, size: plan.size,
+                                       start: max(0, firstKept.start - 0.05), end: lastKept.end + 0.05, variant: variant)
+                if s.reader.startReading() {
+                    setup = s
+                    readerAttempts.append("\(s.variant): ok")
+                    break
+                }
+                readerAttempts.append("\(s.variant): startReading failed: " + describeError(s.reader.error))
+                s.reader.cancelReading()
+            } catch {
+                readerAttempts.append("reader variant \(variant): " + describeError(error))
+            }
+        }
+        guard let rs = setup else {
+            throw PipelineError.reader("could not start reading (tried \(readerAttempts.count) set-ups)\n" + readerAttempts.joined(separator: "\n"))
+        }
+        let reader = rs.reader
+        let vOut = rs.output
 
         // ---- writer: H.264 8-bit High profile, AAC ----
         let writer = try AVAssetWriter(outputURL: outURL, fileType: .mp4)
@@ -172,7 +180,6 @@ enum ReEncoder {
         let estFrames = max(1.0, map.total * plan.fps)
         let drops = chooseDrops(count: plan.dropFrames, estimatedFrames: Int(estFrames))
 
-        guard reader.startReading() else { throw PipelineError.reader("startReading: " + describeError(reader.error)) }
         guard writer.startWriting() else {
             reader.cancelReading()
             throw PipelineError.writer("startWriting: " + describeError(writer.error))
@@ -186,6 +193,8 @@ enum ReEncoder {
         }
 
         var stats = EncodeStats()
+        stats.readerVariant = rs.variant
+        stats.readerAttempts = readerAttempts
         var keptIndex = 0
         var lastT = CMTime(value: -1, timescale: 90000)
         var videoDone = false
@@ -226,8 +235,10 @@ enum ReEncoder {
                         guard let src = CMSampleBufferGetImageBuffer(sb) else { return }
                         guard let dst = newBuffer() else { throw PipelineError.writer("could not allocate output frame") }
 
-                        let ci = CIImage(cvPixelBuffer: src, options: [.colorSpace: NSNull()])
-                        let img = FrameRenderer.render(source: ci, params: plan.params, size: plan.size, tint: tinter,
+                        var ci = CIImage(cvPixelBuffer: src, options: [.colorSpace: NSNull()])
+                        if let o = rs.orientation { ci = ci.oriented(forExifOrientation: o) }
+                        let img = FrameRenderer.render(source: ci, params: plan.params, size: plan.size,
+                                                       tint: rs.orientation == nil ? tinter : nil,
                                                        buffer: src, frameIndex: keptIndex, outTime: outT, hook: hookImg)
                         ciCtx.render(img, to: dst)
 
@@ -284,6 +295,84 @@ enum ReEncoder {
         stats.seconds = Date().timeIntervalSince(t0)
         progress(1)
         return stats
+    }
+
+    // MARK: reader set-ups
+
+    struct ReaderSetup {
+        let reader: AVAssetReader
+        let output: AVAssetReaderOutput
+        let orientation: Int32?       // set when frames come out un-rotated and must be oriented in Core Image
+        let variant: String
+    }
+
+    static let readerVariantCount = 5
+
+    static func exifOrientation(for t: CGAffineTransform) -> Int32 {
+        let a = Int(t.a.rounded()), b = Int(t.b.rounded()), c = Int(t.c.rounded()), d = Int(t.d.rounded())
+        switch (a, b, c, d) {
+        case (0, 1, -1, 0): return 6
+        case (-1, 0, 0, -1): return 3
+        case (0, -1, 1, 0): return 8
+        default: return 1
+        }
+    }
+
+    /// 0: propertiesOf + BT.709 tags + renderSize   1: propertiesOf + renderSize   2: propertiesOf only
+    /// 3: hand-built composition   4: plain track output (rotation done in Core Image, no tone-mapping)
+    static func makeReader(asset: AVURLAsset, srcV: AVAssetTrack, size: CGSize, start: Double, end: Double,
+                           variant: Int) throws -> ReaderSetup {
+        let reader = try AVAssetReader(asset: asset)
+        reader.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 600),
+                                       end: CMTime(seconds: end, preferredTimescale: 600))
+        let settings: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                                       kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()]
+        let out: AVAssetReaderOutput
+        var orientation: Int32?
+        var name = ""
+        if variant <= 3 {
+            let comp: AVMutableVideoComposition
+            if variant == 3 {
+                comp = AVMutableVideoComposition()
+                let fr = srcV.nominalFrameRate
+                comp.frameDuration = CMTime(value: 1, timescale: Int32(fr >= 1 ? fr.rounded() : 30))
+                comp.renderSize = size
+                let inst = AVMutableVideoCompositionInstruction()
+                inst.timeRange = CMTimeRange(start: .zero, duration: asset.duration)
+                let li = AVMutableVideoCompositionLayerInstruction(assetTrack: srcV)
+                li.setTransform(srcV.preferredTransform, at: .zero)
+                inst.layerInstructions = [li]
+                comp.instructions = [inst]
+                name = "hand-built composition"
+            } else {
+                comp = AVMutableVideoComposition(propertiesOf: asset)
+                if variant == 0 {
+                    comp.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+                    comp.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+                    comp.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+                    comp.renderSize = size
+                    name = "composition + BT.709 tags + renderSize"
+                } else if variant == 1 {
+                    comp.renderSize = size
+                    name = "composition + renderSize"
+                } else {
+                    name = "composition (properties only)"
+                }
+            }
+            let o = AVAssetReaderVideoCompositionOutput(videoTracks: [srcV], videoSettings: settings)
+            o.videoComposition = comp
+            o.alwaysCopiesSampleData = false
+            out = o
+        } else {
+            let o = AVAssetReaderTrackOutput(track: srcV, outputSettings: settings)
+            o.alwaysCopiesSampleData = false
+            out = o
+            orientation = exifOrientation(for: srcV.preferredTransform)
+            name = "plain track output"
+        }
+        guard reader.canAdd(out) else { throw PipelineError.reader("cannot add video output (variant \(variant))") }
+        reader.add(out)
+        return ReaderSetup(reader: reader, output: out, orientation: orientation, variant: name)
     }
 
     /// Tries High-profile H.264 with BT.709 tags first, then looser variants.
