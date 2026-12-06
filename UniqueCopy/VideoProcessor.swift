@@ -238,7 +238,7 @@ final class VideoProcessor {
         for idx in chosen.sorted(by: >) {
             let start = CMTimeMultiply(fd, multiplier: Int32(idx))
             let range = CMTimeRange(start: start, duration: fd)
-            guard CMTimeRangeContainsTimeRange(CMTimeRange(start: .zero, duration: comp.duration), range) else { continue }
+            guard CMTimeRangeContainsTimeRange(CMTimeRange(start: .zero, duration: comp.duration), otherRange: range) else { continue }
             for track in comp.tracks {
                 track.removeTimeRange(range)
             }

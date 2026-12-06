@@ -261,7 +261,7 @@ enum CaptionGenerator {
                 for w in words where w.count >= 2 && w.count <= 16 { tags.append("#" + w) }
             }
         }
-        var pool = tagPool.shuffled()
+        let pool = tagPool.shuffled()
         let want = Int.random(in: 4...8)
         for t in pool {
             if tags.count >= want { break }
