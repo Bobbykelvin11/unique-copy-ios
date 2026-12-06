@@ -240,7 +240,7 @@ enum ReEncoder {
                         var ci = CIImage(cvPixelBuffer: src, options: [.colorSpace: NSNull()])
                         if let o = rs.orientation { ci = ci.oriented(forExifOrientation: o) }
                         let img = FrameRenderer.render(source: ci, params: plan.params, size: plan.size,
-                                                       tint: rs.orientation == nil ? tinter : nil,
+                                                       tint: tinter, orientation: rs.orientation ?? 1,
                                                        buffer: src, frameIndex: keptIndex, outTime: outT, hook: hookImg)
                         ciCtx.render(img, to: dst)
 
@@ -308,7 +308,7 @@ enum ReEncoder {
         let variant: String
     }
 
-    static let readerVariantCount = 5
+    static let readerVariantCount = 6
 
     static func exifOrientation(for t: CGAffineTransform) -> Int32 {
         let a = Int(t.a.rounded()), b = Int(t.b.rounded()), c = Int(t.c.rounded()), d = Int(t.d.rounded())
@@ -366,11 +366,18 @@ enum ReEncoder {
             o.alwaysCopiesSampleData = false
             out = o
         } else {
-            let o = AVAssetReaderTrackOutput(track: srcV, outputSettings: settings)
+            var s = settings
+            if variant == 4 {
+                // asks the decoder to convert HDR (HLG/PQ/Dolby Vision, BT.2020) to SDR BT.709
+                s[AVVideoColorPropertiesKey] = [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                                                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                                                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2]
+            }
+            let o = AVAssetReaderTrackOutput(track: srcV, outputSettings: s)
             o.alwaysCopiesSampleData = false
             out = o
             orientation = exifOrientation(for: srcV.preferredTransform)
-            name = "plain track output"
+            name = variant == 4 ? "plain track output + BT.709 conversion" : "plain track output"
         }
         guard reader.canAdd(out) else { throw PipelineError.reader("cannot add video output (variant \(variant))") }
         reader.add(out)
@@ -434,7 +441,7 @@ enum FrameRenderer {
         return max((w * c + h * s) / w, (w * s + h * c) / h) + 0.004
     }
 
-    static func render(source: CIImage, params p: CopyParams, size: CGSize, tint: ClothingTinter?,
+    static func render(source: CIImage, params p: CopyParams, size: CGSize, tint: ClothingTinter?, orientation: Int32 = 1,
                        buffer: CVPixelBuffer, frameIndex: Int, outTime: Double, hook: CIImage?) -> CIImage {
         let w = size.width, h = size.height
         let outRect = CGRect(x: 0, y: 0, width: w, height: h)
@@ -442,7 +449,7 @@ enum FrameRenderer {
         var img = source.transformed(by: CGAffineTransform(translationX: -ext.minX, y: -ext.minY)).cropped(to: outRect)
 
         // clothing tint first (mask is in source orientation), then mirror
-        if let t = tint { img = t.tint(img, buffer: buffer, index: frameIndex) }
+        if let t = tint { img = t.tint(img, buffer: buffer, index: frameIndex, orientation: orientation) }
         if p.mirror {
             img = img.transformed(by: CGAffineTransform(scaleX: -1, y: 1).translatedBy(x: -w, y: 0))
         }

@@ -13,6 +13,8 @@ final class ClothingTinter {
     private let every: Int
     private let ctx: CIContext
     private var mask: CIImage?
+    /// Test hook: when set, this mask is used instead of running Vision.
+    var forcedMask: CIImage?
     private var lastRefresh = -1_000_000
     private(set) var refreshes = 0
     private(set) var framesWithMask = 0
@@ -26,10 +28,11 @@ final class ClothingTinter {
         self.ctx = context
     }
 
-    func tint(_ img: CIImage, buffer: CVPixelBuffer, index: Int) -> CIImage {
+    func tint(_ img: CIImage, buffer: CVPixelBuffer, index: Int, orientation: Int32 = 1) -> CIImage {
         frames += 1
-        if index - lastRefresh >= every {
-            refresh(buffer)
+        if let f = forcedMask { mask = f }
+        else if index - lastRefresh >= every {
+            refresh(buffer, orientation: orientation)
             lastRefresh = index
         }
         guard let mask = mask,
@@ -47,13 +50,15 @@ final class ClothingTinter {
         return b.outputImage?.cropped(to: img.extent) ?? img
     }
 
-    private func refresh(_ buffer: CVPixelBuffer) {
+    private func refresh(_ buffer: CVPixelBuffer, orientation: Int32) {
         let t0 = Date()
         defer { visionSeconds += Date().timeIntervalSince(t0); refreshes += 1 }
-        let W = CVPixelBufferGetWidth(buffer), H = CVPixelBufferGetHeight(buffer)
+        let swap = orientation >= 5 && orientation <= 8
+        let W = swap ? CVPixelBufferGetHeight(buffer) : CVPixelBufferGetWidth(buffer)
+        let H = swap ? CVPixelBufferGetWidth(buffer) : CVPixelBufferGetHeight(buffer)
         guard W > 16, H > 16 else { mask = nil; return }
 
-        let handler = VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up, options: [:])
+        let handler = VNImageRequestHandler(cvPixelBuffer: buffer, orientation: CGImagePropertyOrientation(rawValue: UInt32(orientation)) ?? .up, options: [:])
         let seg = VNGeneratePersonSegmentationRequest()
         seg.qualityLevel = .balanced
         seg.outputPixelFormat = kCVPixelFormatType_OneComponent8
@@ -68,7 +73,9 @@ final class ClothingTinter {
         let attrs: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [:]]
         guard CVPixelBufferCreate(nil, mw, mh, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &smallPB) == kCVReturnSuccess,
               let small = smallPB else { mask = nil; return }
-        let frameImg = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()])
+        let upright = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()]).oriented(forExifOrientation: orientation)
+        let frameImg = upright
+            .transformed(by: CGAffineTransform(translationX: -upright.extent.minX, y: -upright.extent.minY))
             .transformed(by: CGAffineTransform(scaleX: CGFloat(mw) / CGFloat(W), y: CGFloat(mh) / CGFloat(H)))
         ctx.render(frameImg, to: small)
 

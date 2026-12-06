@@ -1,4 +1,6 @@
 import XCTest
+import CoreImage
+import CoreVideo
 import CoreGraphics
 @testable import UniqueCopy
 
@@ -79,6 +81,29 @@ final class UnitTests: XCTestCase {
         XCTAssertLessThan(skinArm, 60)
         XCTAssertLessThan(head, 40)
         XCTAssertLessThan(background, 10)
+    }
+
+    // MARK: Clothing tint blend (mask applied, outside untouched)
+
+    func testClothingTintBlend_changesOnlyInsideMask() {
+        let ctx = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull()])
+        let rect = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let base = CIImage(color: CIColor(red: 0.10, green: 0.30, blue: 0.80, alpha: 1)).cropped(to: rect)
+        let white = CIImage(color: CIColor(red: 1, green: 1, blue: 1, alpha: 1)).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 64))
+        let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1)).cropped(to: rect)
+        let mask = white.composited(over: black)
+        let tinter = ClothingTinter(hueRadians: 15 * .pi / 180, saturation: 1.05, every: 3, context: ctx)
+        tinter.forcedMask = mask
+        var pb: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 64, 64, kCVPixelFormatType_32BGRA, nil, &pb)
+        let out = tinter.tint(base, buffer: pb!, index: 0)
+        var px = [UInt8](repeating: 0, count: 64 * 64 * 4)
+        ctx.render(out, toBitmap: &px, rowBytes: 64 * 4, bounds: rect, format: .BGRA8, colorSpace: nil)
+        func rgb(_ x: Int, _ y: Int) -> (Int, Int, Int) { let i = (y * 64 + x) * 4; return (Int(px[i + 2]), Int(px[i + 1]), Int(px[i])) }
+        let inside = rgb(8, 32), outside = rgb(56, 32)
+        Report.log("UNIT tint blend: inside \(inside) outside \(outside) (source 26,77,204)")
+        XCTAssertGreaterThan(abs(inside.0 - 26) + abs(inside.1 - 77) + abs(inside.2 - 204), 12)
+        XCTAssertLessThan(abs(outside.0 - 26) + abs(outside.1 - 77) + abs(outside.2 - 204), 4)
     }
 
     // MARK: Caption grammar / variety
