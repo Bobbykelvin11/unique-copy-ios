@@ -1,0 +1,156 @@
+import SwiftUI
+import AVKit
+
+private let bg = Color(red: 0.055, green: 0.059, blue: 0.075)
+private let card = Color(red: 0.09, green: 0.098, blue: 0.133)
+private let line = Color(red: 0.15, green: 0.165, blue: 0.22)
+private let accent = Color(red: 0.145, green: 0.957, blue: 0.933)
+private let hot = Color(red: 0.996, green: 0.172, blue: 0.333)
+private let muted = Color(red: 0.557, green: 0.576, blue: 0.651)
+
+struct BigButton: ButtonStyle {
+    var color: Color
+    var textColor: Color = Color(red: 0.02, green: 0.03, blue: 0.04)
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 18, weight: .bold))
+            .foregroundColor(textColor)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 18)
+            .background(color.opacity(configuration.isPressed ? 0.75 : 1))
+            .cornerRadius(14)
+    }
+}
+
+struct ContentView: View {
+    @StateObject private var model = AppModel()
+    @State private var showPicker = false
+    @State private var showShare = false
+
+    var body: some View {
+        ZStack {
+            bg.ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Bobby Media Co — Unique Copy")
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundColor(.white)
+                        .padding(.top, 8)
+                    Text("Makes a slightly different copy of your own video. Runs fully on your iPhone — nothing is uploaded.")
+                        .font(.system(size: 14))
+                        .foregroundColor(muted)
+
+                    // Pick
+                    VStack(alignment: .leading, spacing: 10) {
+                        Button { showPicker = true } label: { Text("📁  Pick video") }
+                            .buttonStyle(BigButton(color: accent))
+                            .disabled(model.isWorking)
+                        Text(model.pickedInfo)
+                            .font(.system(size: 14))
+                            .foregroundColor(muted)
+                    }
+                    .padding(16).background(card).cornerRadius(16)
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(line))
+
+                    // Options
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("STRENGTH")
+                            .font(.system(size: 12, weight: .semibold)).foregroundColor(muted)
+                        Picker("Strength", selection: $model.options.strength) {
+                            ForEach(Strength.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+
+                        Toggle(isOn: $model.options.noise) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Add tiny film grain").foregroundColor(.white)
+                                Text("Invisible at normal viewing, changes every frame.")
+                                    .font(.system(size: 12)).foregroundColor(muted)
+                            }
+                        }.tint(accent)
+
+                        Toggle(isOn: $model.options.mirror) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Mirror horizontally").foregroundColor(.white)
+                                Text("Off by default. Any text in the video will appear flipped.")
+                                    .font(.system(size: 12)).foregroundColor(muted)
+                            }
+                        }.tint(accent)
+
+                        Text("⏱ Best under about 60 seconds. Longer videos take longer to export — keep the app open.")
+                            .font(.system(size: 13)).foregroundColor(Color(red: 1, green: 0.81, blue: 0.42))
+                    }
+                    .padding(16).background(card).cornerRadius(16)
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(line))
+                    .disabled(model.isWorking)
+
+                    Button { model.start() } label: { Text("Make unique copy") }
+                        .buttonStyle(BigButton(color: hot, textColor: .white))
+                        .disabled(model.pickedURL == nil || model.isWorking)
+                        .opacity(model.pickedURL == nil || model.isWorking ? 0.4 : 1)
+
+                    if model.isWorking || model.status == "Failed" {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ProgressView(value: model.progress)
+                                .tint(accent)
+                            Text("\(model.status) · \(Int(model.progress * 100))%")
+                                .font(.system(size: 14)).foregroundColor(muted)
+                        }
+                        .padding(16).background(card).cornerRadius(16)
+                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(line))
+                    }
+
+                    if let err = model.errorText {
+                        Text(err).font(.system(size: 14)).foregroundColor(Color(red: 1, green: 0.48, blue: 0.56))
+                    }
+
+                    if let out = model.outputURL {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ResultPlayer(url: out).id(out)
+                                .frame(height: 380)
+                                .cornerRadius(12)
+                            if let msg = model.saveMessage {
+                                Text(msg).font(.system(size: 14)).foregroundColor(.white)
+                            }
+                            if !model.savedToPhotos {
+                                Button { Task { await model.saveToPhotos() } } label: { Text("⬇️  Save to Photos") }
+                                    .buttonStyle(BigButton(color: accent))
+                            }
+                            Button { showShare = true } label: { Text("Share / Save video") }
+                                .buttonStyle(BigButton(color: card, textColor: .white))
+                                .overlay(RoundedRectangle(cornerRadius: 14).stroke(line))
+                            Text(model.summary).font(.system(size: 12)).foregroundColor(muted)
+                            Text("Tip: use a different caption, first line and sound on the second account too.")
+                                .font(.system(size: 12)).foregroundColor(muted)
+                        }
+                        .padding(16).background(card).cornerRadius(16)
+                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(line))
+                    }
+                }
+                .padding(18)
+            }
+        }
+        .sheet(isPresented: $showPicker) {
+            MediaPicker { url, err in
+                showPicker = false
+                model.didPick(url: url, error: err)
+            }
+        }
+        .sheet(isPresented: $showShare) {
+            if let out = model.outputURL { ShareSheet(items: [out]) }
+        }
+    }
+}
+
+struct ResultPlayer: View {
+    let url: URL
+    @State private var player: AVPlayer
+    init(url: URL) {
+        self.url = url
+        _player = State(initialValue: AVPlayer(url: url))
+    }
+    var body: some View {
+        VideoPlayer(player: player)
+            .background(Color.black)
+    }
+}
