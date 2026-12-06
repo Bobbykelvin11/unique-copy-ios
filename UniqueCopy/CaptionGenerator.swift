@@ -1,156 +1,128 @@
 import Foundation
 
+/// Builds captions from large pools of COMPLETE sentences, so every combination reads naturally
+/// (no fragments), then adds a reshuffled hashtag set. Remembers recent hooks / hashtag orders.
 enum CaptionGenerator {
 
-    private static let hooks: [String] = [
-        "wait for this",
-        "you needed to see this",
-        "no because look",
-        "okay but hear me out",
-        "this one hits different",
-        "not me watching this on repeat",
-        "if you know, you know",
-        "tell me why this is so good",
-        "I wasn't ready",
-        "saving this for later",
-        "the way this just…",
-        "here's your sign",
-        "don't scroll past this",
-        "I can't be the only one",
-        "real ones know",
-        "this lives rent free",
-        "plot twist",
-        "stay till the end",
-        "just a little reminder",
-        "and that's on period",
-        "found this and had to share",
-        "new favorite thing",
-        "this is your cue",
-        "casually dropping this here",
-        "okay I'm obsessed",
-        "still thinking about this",
-        "the internet needs to see this",
-        "no thoughts just this",
-        "it's the little things",
-        "today's mood",
-        "caught this and I'm not over it",
-        "proof that timing is everything",
-        "this is what I meant",
-        "lowkey a masterpiece",
-        "had to come back to this",
+    static let hooks: [String] = [
+        "Wait for the end.",
+        "Nobody talks about this.",
+        "You need to see this.",
+        "Okay, this one is special.",
+        "I can't stop watching this.",
+        "This is your sign to try it.",
+        "Tell me this isn't incredible.",
+        "I didn't expect it to turn out like this.",
+        "Here's something you'll want to save.",
+        "This part gets me every time.",
+        "Don't scroll past this one.",
+        "Stay until the last second.",
+        "Honestly, this made my whole day.",
+        "I had to share this with you.",
+        "This is exactly why I love it.",
+        "Give this ten seconds, you won't regret it.",
+        "Who else needs to see this today?",
+        "Trust me, watch until the end.",
+        "Some things just hit different.",
+        "This might be my favorite one yet.",
+        "Can we talk about how good this is?",
+        "One of those moments you just have to replay.",
+        "Here's your reminder to enjoy the little things.",
+        "I keep coming back to this one.",
+        "Quick one, but it's worth it.",
+        "Let's just appreciate this for a second.",
+        "This is what a good day looks like.",
+        "I think I've watched this fifty times.",
+        "Pause whatever you're doing and watch this.",
+        "Why is nobody talking about this?",
+        "Sometimes the simple things are the best.",
+        "This one took me by surprise.",
+        "You'll want to watch this twice.",
+        "Everything about this just works.",
+        "It doesn't get better than this.",
+        "Watch this and tell me I'm wrong.",
+        "A little something to brighten your feed.",
+        "This is the vibe today.",
+        "I wasn't ready for how good this turned out.",
+        "Here's the part nobody warned you about.",
+        "This is the moment I've been waiting for.",
+        "If you only watch one thing today, make it this.",
+        "Believe it or not, this is real.",
+        "I could watch this all day.",
+        "No filter needed for this one.",
+        "This is how the week should start.",
+        "Okay, now I get the hype.",
+        "Proof that good things happen when you least expect them.",
+        "I'm so glad I caught this.",
+        "You're going to want to see what happens next."
     ]
 
-    private static let middles: [String] = [
-        "{kw} energy only",
-        "all about {kw}",
-        "{kw} hitting different tonight",
-        "a little {kw} for your timeline",
-        "when {kw} just feels right",
-        "soft {kw} vibes",
-        "caught in a {kw} moment",
-        "this {kw} moment",
-        "made this for the {kw} lovers",
-        "currently in my {kw} era",
-        "can't stop thinking about this {kw}",
-        "{kw}, but make it a whole mood",
-        "just out here doing {kw}",
-        "a quiet little {kw} moment",
-        "today's forecast: {kw}",
-        "bringing you some {kw}",
-        "this is my {kw} happy place",
-        "one more {kw} for the collection",
+    static let middlesWithKeyword: [String] = [
+        "Everything about {kw} just feels right.",
+        "I could talk about {kw} all day.",
+        "{kw} is having a moment, and I'm here for it.",
+        "If you love {kw}, this one is for you.",
+        "Here's your daily dose of {kw}.",
+        "Calling all {kw} fans.",
+        "Some days are just {kw} days.",
+        "This is what {kw} is all about.",
+        "Is it just me, or is {kw} everywhere right now?",
+        "Proof that {kw} never gets old.",
+        "My current obsession is {kw}.",
+        "{kw} done the right way.",
+        "Nothing beats a good {kw} moment.",
+        "I'm in my {kw} era and I'm not apologizing.",
+        "This is for everyone who loves {kw}."
     ]
 
-    private static let genericMiddles: [String] = [
-        "had to share this one",
-        "this has been on my mind all day",
-        "saving this in my camera roll twice",
-        "no notes, just this",
-        "playing on loop, not sorry",
-        "a small moment that feels big",
-        "didn't plan it, loved it anyway",
-        "this is the part I keep rewatching",
-        "simple and exactly what I needed",
-        "not perfect, just honest",
-        "caught it at the right time",
-        "leaving this here for you",
-        "the kind of thing you feel more than you explain",
-        "short, sweet, and I'm keeping it",
-        "this one stayed with me",
+    static let middlesGeneric: [String] = [
+        "No filters, no tricks, just a good moment.",
+        "This is the kind of thing I'd send to a friend.",
+        "I'd watch this on repeat all day.",
+        "Simple, honest, and exactly what I needed.",
+        "Some moments are worth sharing.",
+        "I hope this makes your day a little better.",
+        "It's the small things that stay with you.",
+        "I didn't plan it, but I'm glad I caught it.",
+        "Short, sweet, and worth the replay.",
+        "That's all I've got, and it's plenty.",
+        "Sometimes you just have to hit post.",
+        "This one's for anyone who needed a good moment today.",
+        "Nothing fancy, just something I love.",
+        "Here's to more days like this one.",
+        "No notes, just enjoy it."
     ]
 
-    private static let ctas: [String] = [
-        "save this for later",
-        "send this to someone who needs it",
-        "drop a comment if you felt that",
-        "follow for more like this",
-        "which part was your favorite",
-        "tag someone who would love this",
-        "share if you agree",
-        "more where this came from",
-        "replay it once, you'll see",
-        "let me know in the comments",
-        "tell me I'm not the only one",
-        "bookmark this, you'll want it again",
-        "duet this if it hits",
-        "sound on, trust me",
-        "stay for the last second",
-        "pass it on if it made you smile",
-        "what would you add",
-        "be honest, would you save this",
+    static let ctas: [String] = [
+        "Save this for later.",
+        "Send this to someone who needs it.",
+        "Follow for more like this.",
+        "Tell me your favorite part in the comments.",
+        "Tag a friend who would love this.",
+        "Share it if you agree.",
+        "Let me know what you think.",
+        "Come back and watch it again tomorrow.",
+        "Drop a comment if you felt that.",
+        "Turn the sound on for this one.",
+        "Which part was your favorite?",
+        "Would you save this? Be honest.",
+        "Pass it along if it made you smile.",
+        "What would you add?",
+        "Bookmark this so you can find it later.",
+        "More like this is coming soon."
     ]
 
-    private static let emojiSets: [[String]] = [
-        ["✨", "💫"],
-        ["🖤", "🤍"],
-        ["😍", "💕"],
-        ["🔥", "✨"],
-        ["🥺", "💕"],
-        ["🌙", "✨"],
-        ["☀️", "💛"],
-        ["🤌", "✨"],
-        ["💖", "🌸"],
-        ["😎", "🔥"],
-        ["🫶", "✨"],
-        ["😭", "🥲"],
-        ["🤍", "✨", "💫"],
-        ["🎉", "✨"],
-        ["😌", "☁️"],
-        ["💥", "🔥"],
-        ["🎬", "✨"],
-        ["🫶", "💌"],
+    static let emojiSets: [[String]] = [
+        ["✨", "💫"], ["🖤", "🤍"], ["😍", "💕"], ["🔥", "✨"], ["🥺", "💕"], ["🌙", "✨"],
+        ["☀️", "💛"], ["🤌", "✨"], ["💖", "🌸"], ["😎", "🔥"], ["🫶", "✨"], ["😭", "🥲"],
+        ["🤍", "✨"], ["🎉", "✨"], ["😌", "☁️"], ["💥", "🔥"], ["🎬", "✨"], ["👀", "✨"]
     ]
 
-    private static let tagPool: [String] = [
-        "fyp", "foryou", "foryoupage", "viral", "trending", "explore",
-        "fypシ", "xyzbca", "video", "dailyvibe", "mood", "vibes",
-        "mustwatch", "newpost", "viralvideo", "trendingnow", "relatable",
-        "dailypost", "originalaudio", "blowthisup", "under10k",
-        "foryoupageofficial", "instadaily", "reels", "tonight",
-        "weekendmood", "sharethis", "fypage", "recommended", "makemyday",
-    ]
-
-    private static let synonyms: [String: [String]] = [
-        "wait": ["hold on", "hang on", "okay wait"],
-        "see": ["watch", "look at", "check out"],
-        "needed": ["had", "wanted"],
-        "good": ["great", "so good", "fire"],
-        "share": ["post", "drop", "pass on"],
-        "little": ["small", "tiny"],
-        "save": ["keep", "bookmark"],
-        "watch": ["rewatch", "see"],
-        "this": ["that", "this one"],
-        "love": ["adore", "cannot get enough of"],
-        "moment": ["bit", "scene"],
-        "today": ["tonight", "this week"],
-        "follow": ["come along", "stick around"],
-        "comment": ["say something", "tell me"],
-        "someone": ["a friend", "the person"],
-        "favorite": ["fave", "best part"],
-        "hits": ["lands", "goes"],
-        "different": ["new", "fresh"],
-        "obsessed": ["hooked", "not over it"],
-        "reminder": ["nudge", "note"],
+    static let tagPool: [String] = [
+        "fyp", "foryou", "foryoupage", "viral", "trending", "explore", "fypシ", "xyzbca",
+        "video", "dailyvibe", "mood", "vibes", "mustwatch", "newpost", "viralvideo", "trendingnow",
+        "relatable", "dailypost", "originalaudio", "blowthisup", "foryoupageofficial", "reels",
+        "tonight", "weekendmood", "sharethis", "fypage", "recommended", "makemyday", "creator", "momentum"
     ]
 
     private static let hookKey = "uc.recentHooks"
@@ -158,180 +130,124 @@ enum CaptionGenerator {
     private static let capKey = "uc.recentCaptions"
     private static let structKey = "uc.recentStructs"
 
-    /// Builds a fresh caption. Retries until the hook, structure, and hashtag order
-    /// differ from the last few stored in UserDefaults, then remembers this one.
+    /// The hook sentence used by the most recent caption (used to prefill the hook-text overlay).
+    private(set) static var lastHook = ""
+
+    struct Built { var caption: String; var hook: String; var tagLine: String; var structure: Int }
+
     static func generate(keywords: String) -> String {
         let kws = parseKeywords(keywords)
-        var last = ""
-        for _ in 0..<14 {
-            let cap = buildOnce(keywords: kws)
-            if cap != last, isFresh(cap) {
-                remember(cap)
-                return cap
-            }
-            last = cap
+        var best = build(kws)
+        for _ in 0..<20 {
+            if isFresh(best) { break }
+            best = build(kws)
         }
-        remember(last.isEmpty ? buildOnce(keywords: kws) : last)
-        return last.isEmpty ? buildOnce(keywords: kws) : last
+        remember(best)
+        lastHook = best.hook
+        return best.caption
     }
 
-    // MARK: - One candidate
+    // MARK: - Build
 
-    private static func buildOnce(keywords kws: [String]) -> String {
+    static func build(_ kws: [String]) -> Built {
         let recentHooks = list(hookKey)
         let hook = hooks.filter { !recentHooks.contains($0) }.randomElement() ?? hooks.randomElement()!
 
-        let middle: String
-        if let kw = kws.randomElement(), Int.random(in: 0...4) > 0 {
-            let phrase = kws.joined(separator: " & ")
-            let tmpl = middles.randomElement()!
-            let fill = (tmpl.contains("lovers") || tmpl.contains("era") || tmpl.contains("collection")) ? phrase : kw
-            middle = tmpl.replacingOccurrences(of: "{kw}", with: fill)
+        var middle: String
+        if !kws.isEmpty, Int.random(in: 0...4) > 0 {
+            let tmpl = middlesWithKeyword.randomElement()!
+            let kw = kws.randomElement()!
+            middle = tmpl.replacingOccurrences(of: "{kw}", with: kw)
         } else {
-            middle = genericMiddles.randomElement()!
+            middle = middlesGeneric.randomElement()!
         }
+        middle = capitalizeFirst(middle)
 
         let cta = ctas.randomElement()!
         let emojis = emojiSets.randomElement()!
+        let e1 = emojis[0], e2 = emojis.count > 1 ? emojis[1] : emojis[0]
         let tags = makeHashtags(keywords: kws)
         let tagLine = tags.joined(separator: " ")
 
-        // Structures 0...9 — order, line breaks, emoji, what's included.
-        let recentStructs = Set(list(structKey))
-        var choices = Array(0...9).shuffled()
-        if let firstFresh = choices.first(where: { !recentStructs.contains(String($0)) }) {
-            choices = [firstFresh] + choices.filter { $0 != firstFresh }
+        let recent = Set(list(structKey))
+        var order = Array(0...9).shuffled()
+        if let fresh = order.first(where: { !recent.contains(String($0)) }) {
+            order = [fresh] + order.filter { $0 != fresh }
         }
-        let s = choices[0]
+        let s = order[0]
 
-        let e1 = emojis[0]
-        let e2 = emojis.count > 1 ? emojis[1] : emojis[0]
-        var body: String
+        let body: String
         switch s {
         case 0: body = "\(hook)\n\n\(middle)\n\(cta)\n\n\(tagLine)"
         case 1: body = "\(hook) \(e1)\n\(middle)\n\n\(tagLine)"
-        case 2: body = "\(middle)\n\(hook)\n\(cta)\n\(tagLine)"
-        case 3: body = "\(hook). \(middle) \(cta)\n\(tagLine)"
-        case 4: body = "\(hook)\n\(tagLine)"
+        case 2: body = "\(middle)\n\(hook)\n\(cta)\n\n\(tagLine)"
+        case 3: body = "\(hook) \(middle) \(cta)\n\n\(tagLine)"
+        case 4: body = "\(hook) \(e1)\n\n\(tagLine)"
         case 5: body = "\(e1) \(hook)\n\n\(middle) \(e2)\n\(cta)\n\n\(tagLine)"
-        case 6: body = "\(middle) — \(hook)\n\(cta) \(e1)\n\(tagLine)"
-        case 7: body = "\(cta).\n\(hook) / \(middle)\n\n\(tagLine)"
-        case 8: body = "\(hook)\n\(middle) \(e1)\n\(tagLine)"
-        default: body = "\(hook)\n\n\(middle)\n\n\(tagLine)"
+        case 6: body = "\(hook) \(cta) \(e1)\n\n\(tagLine)"
+        case 7: body = "\(hook)\n\(middle)\n\(cta) \(e2)\n\n\(tagLine)"
+        case 8: body = "\(hook)\n\n\(middle) \(e1)\n\n\(tagLine)"
+        default: body = "\(hook)\n\n\(cta)\n\n\(tagLine)"
         }
 
-        body = applySynonyms(body)
-
-        // Case / typography. Avoid lowercasing the hashtag line.
-        let parts = body.components(separatedBy: "\n")
-        let tagIdx = parts.lastIndex(where: { $0.contains("#") }) ?? (parts.count - 1)
-        let head = parts.prefix(tagIdx).joined(separator: "\n")
-        let tail = parts.suffix(from: tagIdx).joined(separator: "\n")
-        let styledHead: String
-        switch Int.random(in: 0...3) {
-        case 0: styledHead = head.lowercased()
-        case 1: styledHead = sentenceCase(head)
-        case 2: styledHead = head                                    // as written
-        default: styledHead = head.replacingOccurrences(of: ". ", with: ".\n")
+        // Optional all-lowercase look for the sentences (never the hashtags).
+        var caption = body
+        if Int.random(in: 0...3) == 0 {
+            let lines = body.components(separatedBy: "\n")
+            caption = lines.map { $0.hasPrefix("#") ? $0 : $0.lowercased() }.joined(separator: "\n")
         }
-        let cap = (styledHead + (tail.isEmpty ? "" : "\n" + tail))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        // stash structure + hook on the candidate so remember() can record a winner
-        currentHook = hook
-        currentStruct = String(s)
-        currentTagSig = tagLine
-        return cap
+        return Built(caption: caption.trimmingCharacters(in: .whitespacesAndNewlines),
+                     hook: hook, tagLine: tagLine, structure: s)
     }
-
-    // Scratch for the last buildOnce (used by remember)
-    private static var currentHook = ""
-    private static var currentStruct = ""
-    private static var currentTagSig = ""
 
     // MARK: - Hashtags
 
-    private static func makeHashtags(keywords: [String]) -> [String] {
+    static func makeHashtags(keywords: [String]) -> [String] {
+        let want = Int.random(in: 4...8)
         var tags: [String] = []
         for kw in keywords {
             let compact = sanitize(kw)
-            if !compact.isEmpty { tags.append("#" + compact) }
-            // multi-word keywords also become split tags when they're short
-            let words = kw.split(whereSeparator: { $0.isWhitespace }).map { sanitize(String($0)) }
-            if words.count > 1 {
-                for w in words where w.count >= 2 && w.count <= 16 { tags.append("#" + w) }
-            }
+            if !compact.isEmpty, !tags.contains("#" + compact) { tags.append("#" + compact) }
         }
-        let pool = tagPool.shuffled()
-        let want = Int.random(in: 4...8)
-        for t in pool {
-            if tags.count >= want { break }
+        tags = Array(tags.shuffled().prefix(want))
+        for t in tagPool.shuffled() where tags.count < want {
             let tag = "#" + t
             if !tags.contains(tag) { tags.append(tag) }
         }
-        tags = Array(Set(tags)).shuffled()
-        if tags.count > want { tags = Array(tags.prefix(want)) }
-
-        // reshuffle if this exact order was used recently
+        tags.shuffle()
         let recent = list(tagKey)
-        for _ in 0..<8 where recent.contains(tags.joined(separator: " ")) {
-            tags.shuffle()
-        }
+        var tries = 0
+        while recent.contains(tags.joined(separator: " ")) && tries < 10 { tags.shuffle(); tries += 1 }
         return tags
     }
 
     private static func sanitize(_ raw: String) -> String {
-        let lowered = raw.lowercased()
-        let kept = lowered.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
+        let kept = raw.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
         return String(String(String.UnicodeScalarView(kept)).prefix(24))
     }
 
-    // MARK: - Synonyms and case
-
-    private static func applySynonyms(_ text: String) -> String {
-        // Swap about a third of matching whole words so it stays readable.
-        var result = text
-        for (word, alts) in synonyms {
-            guard Bool.random() else { continue }
-            guard let alt = alts.randomElement() else { continue }
-            if let regex = try? NSRegularExpression(pattern: "\\b\(NSRegularExpression.escapedPattern(for: word))\\b",
-                                                    options: [.caseInsensitive]) {
-                let range = NSRange(result.startIndex..., in: result)
-                if let match = regex.firstMatch(in: result, options: [], range: range),
-                   let r = Range(match.range, in: result) {
-                    result.replaceSubrange(r, with: alt)
-                }
-            }
-        }
-        return result
-    }
-
-    private static func sentenceCase(_ s: String) -> String {
-        s.lowercased().components(separatedBy: "\n").map { line in
-            let l = line.drop { $0 == " " }
-            guard let f = l.first else { return line }
-            return String(f).uppercased() + l.dropFirst()
-        }.joined(separator: "\n")
+    private static func capitalizeFirst(_ s: String) -> String {
+        guard let f = s.first else { return s }
+        return String(f).uppercased() + s.dropFirst()
     }
 
     // MARK: - Memory
 
-    private static func isFresh(_ cap: String) -> Bool {
-        if list(capKey).contains(cap) { return false }
-        if list(hookKey).contains(currentHook) { return false }
-        if list(tagKey).contains(currentTagSig) { return false }
+    private static func isFresh(_ b: Built) -> Bool {
+        if list(capKey).contains(b.caption) { return false }
+        if list(hookKey).contains(b.hook) { return false }
+        if list(tagKey).contains(b.tagLine) { return false }
         return true
     }
 
-    private static func remember(_ cap: String) {
-        rememberValue(currentHook, key: hookKey, limit: 10)
-        rememberValue(currentTagSig, key: tagKey, limit: 8)
-        rememberValue(currentStruct, key: structKey, limit: 5)
-        rememberValue(cap, key: capKey, limit: 5)
+    private static func remember(_ b: Built) {
+        rememberValue(b.hook, key: hookKey, limit: 10)
+        rememberValue(b.tagLine, key: tagKey, limit: 8)
+        rememberValue(String(b.structure), key: structKey, limit: 5)
+        rememberValue(b.caption, key: capKey, limit: 5)
     }
 
-    private static func list(_ key: String) -> [String] {
-        UserDefaults.standard.stringArray(forKey: key) ?? []
-    }
+    private static func list(_ key: String) -> [String] { UserDefaults.standard.stringArray(forKey: key) ?? [] }
 
     private static func rememberValue(_ value: String, key: String, limit: Int) {
         guard !value.isEmpty else { return }

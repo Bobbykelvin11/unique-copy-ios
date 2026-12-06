@@ -9,13 +9,20 @@ enum ProcessorError: LocalizedError {
     case noVideo
     case compositionFailed
     case exportFailed(String)
+    case allFailed([String])
 
     var errorDescription: String? {
         switch self {
         case .noVideo: return "That file has no video track. Pick a normal video from Photos."
         case .compositionFailed: return "Could not prepare the video for editing."
         case .exportFailed(let m): return "Export failed: \(m)"
+        case .allFailed(let log): return "Could not export this video, even with the basic fallback.\n" + (log.last ?? "")
         }
+    }
+
+    var details: String {
+        if case .allFailed(let log) = self { return log.joined(separator: "\n\n") }
+        return describeError(self)
     }
 }
 
@@ -24,9 +31,39 @@ struct ProcessResult {
     let params: CopyParams
     let size: CGSize
     let notes: [String]
+    let levelIndex: Int
+    let levelName: String
+    let cutCount: Int
+    let cutSeconds: Double
+    let log: [String]            // one entry per failed attempt
+    let stats: EncodeStats?
+}
+
+struct LevelFeatures: Equatable {
+    var tint = true
+    var hook = true
+    var cut = true
+    var longTrim = true
+    var drops = true
+    var fps = true
+    var audioFX = true
+    var light = false
 }
 
 final class VideoProcessor {
+
+    /// Test hook: pretend the first N ladder levels failed.
+    var forceFailLevels = 0
+
+    static let levels: [(name: String, f: LevelFeatures)] = [
+        ("full effects", LevelFeatures()),
+        ("without clothing tint", LevelFeatures(tint: false)),
+        ("without hook text, auto-cut and long trim", LevelFeatures(tint: false, hook: false, cut: false, longTrim: false)),
+        ("without frame drops and fps change", LevelFeatures(tint: false, hook: false, cut: false, longTrim: false, drops: false, fps: false)),
+        ("without audio effects", LevelFeatures(tint: false, hook: false, cut: false, longTrim: false, drops: false, fps: false, audioFX: false)),
+        ("basic Light changes", LevelFeatures(tint: false, hook: false, cut: false, longTrim: false, drops: false, fps: false, audioFX: false, light: true)),
+        ("basic re-encode (trim only)", LevelFeatures(tint: false, hook: false, cut: false, longTrim: false, drops: false, fps: false, audioFX: false, light: true))
+    ]
 
     func process(inputURL: URL,
                  options: CopyOptions,
@@ -34,290 +71,204 @@ final class VideoProcessor {
 
         let asset = AVURLAsset(url: inputURL)
         progress(0.01)
-        // On-device Apple Vision: find where the subject is so the crop keeps it in frame.
-        let subject = await SubjectDetector.detect(asset: asset)
-        var params = CopyParams.random(for: options, subject: subject)
-        var notes: [String] = []
-        progress(0.05)
-
         let duration = try await asset.load(.duration)
         guard let srcV = try await asset.loadTracks(withMediaType: .video).first else { throw ProcessorError.noVideo }
         let srcA = try await asset.loadTracks(withMediaType: .audio).first
         let natural = try await srcV.load(.naturalSize)
         let transform = try await srcV.load(.preferredTransform)
         let vRange = try await srcV.load(.timeRange)
-        let nominal = (try? await srcV.load(.nominalFrameRate)) ?? 0
+        let nominal = Double((try? await srcV.load(.nominalFrameRate)) ?? 30)
+        let srcRate = Double((try? await srcV.load(.estimatedDataRate)) ?? 0)
+        let fps = (nominal > 1 && nominal <= 120) ? nominal : 30.0
+        let end = min(duration.seconds, vRange.end.seconds)
+        guard end.isFinite, end > 0.5 else { throw ProcessorError.compositionFailed }
 
-        // --- Trim a few frames from the start ---------------------------------------------------
-        let maxTrim = max(0, duration.seconds * 0.1)
-        let trim = min(params.trim, maxTrim)
-        let start = CMTime(seconds: trim, preferredTimescale: 600)
-        let end = CMTimeMinimum(duration, vRange.end)
-        guard CMTimeCompare(end, start) > 0 else { throw ProcessorError.compositionFailed }
+        let oriented = natural.applying(transform)
+        let size = CGSize(width: Self.evenDown(abs(oriented.width)), height: Self.evenDown(abs(oriented.height)))
+        guard size.width >= 16, size.height >= 16 else { throw ProcessorError.compositionFailed }
 
+        // ---- analysis (done once, reused by every ladder level) ----
+        var baseNotes: [String] = []
+        var pcm: PCMAudio?
+        if let srcA = srcA {
+            pcm = try? await Task.detached(priority: .userInitiated) {
+                try AudioStudio.readSync(asset: asset, track: srcA)
+            }.value
+            if pcm == nil { baseNotes.append("audio unreadable, exported without sound") }
+        }
+        progress(0.04)
+        let info = await SubjectDetector.detect(asset: asset)
+        let strong = options.strength == .strong
+        let baseParams = CopyParams.random(for: options, subject: info.rect)
+
+        var cutPlan: CutPlan?
+        if options.autoCut, let pcm = pcm {
+            let trim0 = min(baseParams.trim, end * (strong ? 0.05 : 0.10))
+            let motion = await AutoCut.motionTrack(asset: asset, start: trim0, end: end)
+            let plan = AutoCut.plan(pcm: pcm, start: trim0, end: end, motion: motion)
+            if !plan.removed.isEmpty { cutPlan = plan }
+        }
+        progress(0.08)
+
+        let hook = options.hookText ? options.hookString.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+
+        func effective(_ f: LevelFeatures) -> LevelFeatures {
+            var e = f
+            e.tint = f.tint && options.clothingTint && info.hasPerson
+            e.hook = f.hook && !hook.isEmpty
+            e.cut = f.cut && cutPlan != nil
+            e.longTrim = f.longTrim && strong
+            e.drops = f.drops && strong
+            e.fps = f.fps && strong
+            e.audioFX = f.audioFX && strong && pcm != nil
+            if f.light { e = LevelFeatures(tint: false, hook: false, cut: false, longTrim: false, drops: false, fps: false, audioFX: false, light: true) }
+            return e
+        }
+
+        var log: [String] = []
+        var lastSig: LevelFeatures?
+
+        for (idx, level) in Self.levels.enumerated() {
+            let isLast = idx == Self.levels.count - 1
+            let eff = effective(level.f)
+            if !isLast {
+                if let l = lastSig, l == eff { continue }       // identical to the attempt that just failed
+                lastSig = eff
+            }
+            if idx < forceFailLevels {
+                log.append("L\(idx) \(level.name): simulated failure (test)")
+                continue
+            }
+            let outURL = Self.randomOutputURL()
+            do {
+                if isLast {
+                    try await Self.legacyExport(asset: asset, srcV: srcV, srcA: srcA, start: min(baseParams.trim, 0.2),
+                                                end: end, outURL: outURL, progress: { progress(0.1 + 0.9 * $0) })
+                    return ProcessResult(url: outURL, params: baseParams, size: size,
+                                         notes: baseNotes + ["basic re-encode"], levelIndex: idx, levelName: level.name,
+                                         cutCount: 0, cutSeconds: 0, log: log, stats: nil)
+                }
+
+                var p = baseParams
+                if eff.light {
+                    var lo = CopyOptions(strength: .light, noise: options.noise, mirror: options.mirror)
+                    lo.clothingTint = false
+                    p = CopyParams.random(for: lo, subject: info.rect)
+                } else {
+                    if !eff.longTrim { p.trim = Double.random(in: 0.08...0.20) }
+                    if !eff.drops { p.dropFrameCount = 0 }
+                }
+                let trimCap = (strong && eff.longTrim) ? 0.05 : 0.10
+                let trim = min(p.trim, end * trimCap)
+                let kept: [KeptRange] = (eff.cut ? cutPlan?.kept : nil) ?? [KeptRange(start: trim, end: end)]
+
+                var notes = baseNotes
+                if p.rotation != 0 {
+                    let cover = FrameRenderer.rotationCover(width: size.width, height: size.height, radians: p.rotation)
+                    let f = FramePlanner.choose(zoom: p.zoom + (cover - 1), subject: info.rect, minZoom: cover)
+                    p.zoom = f.zoom; p.offsetX = f.offsetX; p.offsetY = f.offsetY
+                    notes.append(String(format: "rotate %.2f°", Double(p.rotation) * 180 / Double.pi))
+                }
+                var rate = p.speed
+                if eff.fps { rate *= Self.fpsNudge(fps) }
+
+                let keptTotal = kept.reduce(0) { $0 + $1.length }
+                let plan = RenderPlan(
+                    params: p, kept: kept, rate: rate, size: size, fps: fps,
+                    bitrate: Self.bitrate(size: size, fps: fps, srcRate: srcRate),
+                    audio: pcm, audioFX: eff.audioFX, tint: eff.tint,
+                    hookText: eff.hook ? hook : nil,
+                    dropFrames: (eff.drops && keptTotal / rate > 1.5) ? p.dropFrameCount : 0)
+
+                let stats = try await Self.runEncode(asset: asset, srcV: srcV, plan: plan, outURL: outURL) {
+                    progress(0.1 + 0.9 * $0)
+                }
+
+                if eff.cut, let cp = cutPlan {
+                    notes.append(String(format: "cut %d dead spot%@ (%.1fs)", cp.removed.count, cp.removed.count == 1 ? "" : "s", cp.removedSeconds))
+                }
+                if stats.framesDropped > 0 { notes.append("dropped \(stats.framesDropped) frame\(stats.framesDropped == 1 ? "" : "s")") }
+                notes.append(String(format: "fps %.2f→%.2f", fps, fps * rate))
+                if eff.tint {
+                    notes.append(stats.tintFrames > 0
+                                 ? String(format: "clothing tint on %d frames (Vision %.1fs)", stats.tintFrames, stats.tintVisionSeconds)
+                                 : "clothing tint skipped (no clothes found)")
+                }
+                if eff.hook { notes.append("hook text") }
+                if eff.audioFX { notes.append("audio EQ + room tone") }
+                return ProcessResult(url: outURL, params: p, size: size, notes: notes, levelIndex: idx, levelName: level.name,
+                                     cutCount: eff.cut ? (cutPlan?.removed.count ?? 0) : 0,
+                                     cutSeconds: eff.cut ? (cutPlan?.removedSeconds ?? 0) : 0,
+                                     log: log, stats: stats)
+            } catch {
+                try? FileManager.default.removeItem(at: outURL)
+                log.append("L\(idx) \(level.name) failed:\n   " + describeError(error).replacingOccurrences(of: "\n", with: "\n   "))
+            }
+        }
+        throw ProcessorError.allFailed(log)
+    }
+
+    // MARK: - Encoding on a background thread
+
+    private static func runEncode(asset: AVURLAsset, srcV: AVAssetTrack, plan: RenderPlan, outURL: URL,
+                                  progress: @escaping (Double) -> Void) async throws -> EncodeStats {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<EncodeStats, Error>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do { cont.resume(returning: try ReEncoder.encode(asset: asset, srcV: srcV, plan: plan, outURL: outURL, progress: progress)) }
+                catch { cont.resume(throwing: error) }
+            }
+        }
+    }
+
+    // MARK: - Last resort: plain AVAssetExportSession (trim + re-encode only)
+
+    private static func legacyExport(asset: AVURLAsset, srcV: AVAssetTrack, srcA: AVAssetTrack?, start: Double, end: Double,
+                                     outURL: URL, progress: @escaping (Double) -> Void) async throws {
         let comp = AVMutableComposition()
         guard let cv = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw ProcessorError.compositionFailed
         }
-        try cv.insertTimeRange(CMTimeRange(start: start, end: end), of: srcV, at: .zero)
-        cv.preferredTransform = transform
-
-        if let srcA = srcA,
-           let ca = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
-            let aRange = try await srcA.load(.timeRange)
-            let aEnd = CMTimeMinimum(end, aRange.end)
-            if CMTimeCompare(aEnd, start) > 0 {
-                try? ca.insertTimeRange(CMTimeRange(start: start, end: aEnd), of: srcA, at: .zero)
-            }
+        let range = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 600),
+                                end: CMTime(seconds: end, preferredTimescale: 600))
+        try cv.insertTimeRange(range, of: srcV, at: .zero)
+        cv.preferredTransform = try await srcV.load(.preferredTransform)
+        if let srcA = srcA, let ca = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+            try? ca.insertTimeRange(range, of: srcA, at: .zero)
         }
-
-        // --- Drop 2–5 isolated frames (same ranges on video + audio so they stay in sync) ------
-        if params.dropFrameCount > 0 {
-            let dropped = Self.dropFrames(in: comp, count: params.dropFrameCount, fps: nominal > 1 ? Double(nominal) : 30)
-            if dropped > 0 { notes.append("dropped \(dropped) frame\(dropped == 1 ? "" : "s")") }
-            else { notes.append("frame-drop skipped") }
-        }
-
-        // --- Speed change (video + audio together) ----------------------------------------------
-        let total = comp.duration
-        let newDuration = CMTimeMultiplyByFloat64(total, multiplier: 1.0 / params.speed)
-        comp.scaleTimeRange(CMTimeRange(start: .zero, duration: total), toDuration: newDuration)
-
-        // --- Output size = original oriented size (kept 9:16 if the source is) ------------------
-        let oriented = natural.applying(transform)
-        let size = CGSize(width: Self.even(abs(oriented.width)), height: Self.even(abs(oriented.height)))
-
-        // Rotation needs a little extra zoom so the corners stay covered; re-place the crop if we can.
-        if params.rotation != 0 {
-            let cover = Self.rotationCover(width: size.width, height: size.height, radians: params.rotation)
-            let needed = params.zoom + (cover - 1)
-            let frame = FramePlanner.choose(zoom: needed, subject: subject, minZoom: cover)
-            params.zoom = frame.zoom
-            params.offsetX = frame.offsetX
-            params.offsetY = frame.offsetY
-            notes.append(String(format: "rotate %.2f°", Double(params.rotation) * 180 / Double.pi))
-        }
-
-        // --- Strong audio: gentle EQ + faint pink-noise bed (graceful if it fails) --------------
-        if params.enhanceAudio, comp.tracks(withMediaType: .audio).isEmpty == false {
-            progress(0.08)
-            if let processed = await AudioStudio.enhance(composition: comp) {
-                Self.replaceAudio(in: comp, with: processed)
-                notes.append("audio EQ + room tone")
-            } else {
-                notes.append("audio enhance skipped")
-            }
-        }
-        progress(0.15)
-
-        // --- Per-frame Core Image: zoom + crop, optional rotate, color, hue, sharpen, vignette, grain
-        let p = params
-        let vc = AVMutableVideoComposition(asset: comp) { request in
-            request.finish(with: Self.render(request.sourceImage, p, outputSize: size), context: nil)
-        }
-        vc.renderSize = size
-        if params.nudgeFrameRate, let nudged = Self.nudgedFrameDuration(nominal: nominal) {
-            vc.frameDuration = nudged
-            notes.append(String(format: "fps %.3f", 1.0 / nudged.seconds))
-        } else if nominal > 1 {
-            vc.frameDuration = CMTime(value: 1000, timescale: CMTimeScale((Double(nominal) * 1000).rounded()))
-        }
-
-        // --- Export H.264 + AAC .mp4 ------------------------------------------------------------
-        let outURL = Self.randomOutputURL()
-        do {
-            try await export(comp, vc, to: outURL, withMetadata: true, progress: progress)
-        } catch {
+        var lastError = "no preset worked"
+        for preset in [AVAssetExportPresetHighestQuality, AVAssetExportPresetMediumQuality, AVAssetExportPreset1280x720] {
             try? FileManager.default.removeItem(at: outURL)
-            try await export(comp, vc, to: outURL, withMetadata: false, progress: progress)
-        }
-        return ProcessResult(url: outURL, params: params, size: size, notes: notes)
-    }
-
-    // MARK: - Frame rendering
-
-    static func rotationCover(width w: CGFloat, height h: CGFloat, radians: CGFloat) -> CGFloat {
-        let c = abs(cos(radians)), s = abs(sin(radians))
-        return max((w * c + h * s) / w, (w * s + h * c) / h)
-    }
-
-    static func render(_ source: CIImage, _ p: CopyParams, outputSize: CGSize) -> CIImage {
-        let ext = source.extent
-        let w = outputSize.width > 0 ? outputSize.width : ext.width
-        let h = outputSize.height > 0 ? outputSize.height : ext.height
-        var img = source.transformed(by: CGAffineTransform(translationX: -ext.minX, y: -ext.minY))
-
-        if p.mirror {
-            img = img.transformed(by: CGAffineTransform(scaleX: -1, y: 1).translatedBy(x: -w, y: 0))
-        }
-
-        let cover = p.rotation == 0 ? 1 : rotationCover(width: w, height: h, radians: p.rotation)
-        let z = p.zoom + (cover - 1)
-        let slackX = w * (z - 1)
-        let slackY = h * (z - 1)
-        let crop = CGAffineTransform(scaleX: z, y: z)
-            .concatenating(CGAffineTransform(translationX: -slackX * p.offsetX, y: -slackY * p.offsetY))
-        img = img.transformed(by: crop)
-
-        if p.rotation != 0 {
-            let cx = w / 2, cy = h / 2
-            img = img.transformed(by: CGAffineTransform(translationX: -cx, y: -cy))
-            img = img.transformed(by: CGAffineTransform(rotationAngle: p.rotation))
-            img = img.transformed(by: CGAffineTransform(translationX: cx, y: cy))
-        }
-
-        let outRect = CGRect(x: 0, y: 0, width: w, height: h)
-        img = img.cropped(to: outRect)
-
-        if let f = CIFilter(name: "CIColorControls") {
-            f.setValue(img, forKey: kCIInputImageKey)
-            f.setValue(p.brightness, forKey: kCIInputBrightnessKey)
-            f.setValue(p.contrast, forKey: kCIInputContrastKey)
-            f.setValue(p.saturation, forKey: kCIInputSaturationKey)
-            if let o = f.outputImage { img = o }
-        }
-        if let f = CIFilter(name: "CIHueAdjust") {
-            f.setValue(img, forKey: kCIInputImageKey)
-            f.setValue(p.hueRadians, forKey: kCIInputAngleKey)
-            if let o = f.outputImage { img = o }
-        }
-        if p.sharpen > 0, let f = CIFilter(name: "CISharpenLuminance") {
-            f.setValue(img, forKey: kCIInputImageKey)
-            f.setValue(p.sharpen, forKey: kCIInputSharpnessKey)
-            if let o = f.outputImage { img = o }
-        }
-        if p.vignette > 0, let f = CIFilter(name: "CIVignette") {
-            f.setValue(img, forKey: kCIInputImageKey)
-            f.setValue(p.vignette, forKey: kCIInputIntensityKey)
-            f.setValue(1.2, forKey: kCIInputRadiusKey)
-            if let o = f.outputImage { img = o }
-        }
-
-        if p.noiseAlpha > 0,
-           let rg = CIFilter(name: "CIRandomGenerator")?.outputImage,
-           let cm = CIFilter(name: "CIColorMatrix") {
-            cm.setValue(rg, forKey: kCIInputImageKey)
-            cm.setValue(CIVector(x: 1, y: 0, z: 0, w: 0), forKey: "inputRVector")
-            cm.setValue(CIVector(x: 1, y: 0, z: 0, w: 0), forKey: "inputGVector")
-            cm.setValue(CIVector(x: 1, y: 0, z: 0, w: 0), forKey: "inputBVector")
-            cm.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputAVector")
-            cm.setValue(CIVector(x: 0, y: 0, z: 0, w: p.noiseAlpha), forKey: "inputBiasVector")
-            if let grain = cm.outputImage {
-                let moved = grain
-                    .transformed(by: CGAffineTransform(translationX: CGFloat.random(in: 0...800),
-                                                       y: CGFloat.random(in: 0...800)))
-                    .cropped(to: outRect)
-                img = moved.composited(over: img)
+            guard let s = AVAssetExportSession(asset: comp, presetName: preset) else { continue }
+            s.outputURL = outURL
+            s.outputFileType = .mp4
+            s.shouldOptimizeForNetworkUse = true
+            let poller = Task {
+                while !Task.isCancelled { progress(Double(s.progress)); try? await Task.sleep(nanoseconds: 250_000_000) }
             }
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in s.exportAsynchronously { c.resume() } }
+            poller.cancel()
+            if s.status == .completed { progress(1); return }
+            lastError = "\(preset): " + describeError(s.error)
         }
-        return img.cropped(to: outRect)
-    }
-
-    // MARK: - Frame dropping
-
-    /// Removes isolated one-frame ranges from every track, last-to-first so earlier times stay valid.
-    @discardableResult
-    static func dropFrames(in comp: AVMutableComposition, count: Int, fps: Double) -> Int {
-        let fd = CMTime(seconds: 1.0 / max(fps, 1), preferredTimescale: 60000)
-        let dur = comp.duration
-        guard dur.seconds > 1.2, count > 0 else { return 0 }
-        let frames = Int(dur.seconds * max(fps, 1))
-        let lo = max(3, Int(Double(frames) * 0.12))
-        let hi = min(frames - 4, Int(Double(frames) * 0.88))
-        guard hi - lo > count + 4 else { return 0 }
-
-        var chosen: Set<Int> = []
-        var guardLoops = 0
-        while chosen.count < count && guardLoops < 80 {
-            guardLoops += 1
-            let i = Int.random(in: lo...hi)
-            if chosen.contains(where: { abs($0 - i) < 8 }) { continue }   // keep them spread out
-            chosen.insert(i)
-        }
-        var dropped = 0
-        for idx in chosen.sorted(by: >) {
-            let start = CMTimeMultiply(fd, multiplier: Int32(idx))
-            let range = CMTimeRange(start: start, duration: fd)
-            guard CMTimeRangeContainsTimeRange(CMTimeRange(start: .zero, duration: comp.duration), otherRange: range) else { continue }
-            for track in comp.tracks {
-                track.removeTimeRange(range)
-            }
-            dropped += 1
-        }
-        return dropped
-    }
-
-    static func nudgedFrameDuration(nominal: Float) -> CMTime? {
-        let f = Double(nominal)
-        if abs(f - 30) < 0.4 { return CMTime(value: 1001, timescale: 30000) }      // 29.97
-        if abs(f - 60) < 0.4 { return CMTime(value: 1001, timescale: 60000) }      // 59.94
-        if abs(f - 24) < 0.4 { return CMTime(value: 1001, timescale: 24000) }      // 23.976
-        guard f > 1 else { return nil }
-        let nudged = f * 0.999
-        return CMTime(value: 1000, timescale: CMTimeScale((nudged * 1000).rounded()))
-    }
-
-    static func replaceAudio(in comp: AVMutableComposition, with url: URL) {
-        let src = AVURLAsset(url: url)
-        guard let track = src.tracks(withMediaType: .audio).first,
-              let dest = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
-            return
-        }
-        let dur = CMTimeMinimum(src.duration, comp.duration)
-        do {
-            try dest.insertTimeRange(CMTimeRange(start: .zero, duration: dur), of: track, at: .zero)
-            for t in comp.tracks(withMediaType: .audio) where t !== dest { comp.removeTrack(t) }
-        } catch {
-            comp.removeTrack(dest)
-        }
-    }
-
-    // MARK: - Export
-
-    private func export(_ comp: AVMutableComposition,
-                        _ vc: AVMutableVideoComposition,
-                        to url: URL,
-                        withMetadata: Bool,
-                        progress: @escaping (Double) -> Void) async throws {
-        guard let session = AVAssetExportSession(asset: comp, presetName: AVAssetExportPresetHighestQuality) else {
-            throw ProcessorError.exportFailed("could not create export session")
-        }
-        session.videoComposition = vc
-        session.outputURL = url
-        session.outputFileType = .mp4
-        session.shouldOptimizeForNetworkUse = true
-        session.audioTimePitchAlgorithm = .varispeed
-        if withMetadata { session.metadata = [Self.freshCreationDate()] }
-
-        let poller = Task {
-            while !Task.isCancelled {
-                progress(0.15 + 0.85 * Double(session.progress))
-                try? await Task.sleep(nanoseconds: 200_000_000)
-            }
-        }
-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            session.exportAsynchronously { c.resume() }
-        }
-        poller.cancel()
-        if session.status != .completed {
-            throw ProcessorError.exportFailed(session.error?.localizedDescription ?? "unknown error")
-        }
-        progress(1)
+        throw ProcessorError.exportFailed(lastError)
     }
 
     // MARK: - Helpers
 
-    /// Only new metadata: a fresh creation date. Nothing from the original file is carried over,
-    /// because the composition is built from raw tracks and no source metadata is copied.
-    private static func freshCreationDate() -> AVMetadataItem {
-        let item = AVMutableMetadataItem()
-        item.identifier = .commonIdentifierCreationDate
-        item.dataType = kCMMetadataBaseDataType_UTF8 as String
-        item.value = ISO8601DateFormatter().string(from: Date()) as NSString
-        return item
+    static func fpsNudge(_ fps: Double) -> Double {
+        if abs(fps - 30) < 0.4 || abs(fps - 60) < 0.4 || abs(fps - 24) < 0.4 { return 1 / 1.001 }   // 30→29.97, 60→59.94
+        return 0.999
     }
 
-    private static func randomOutputURL() -> URL {
+    static func bitrate(size: CGSize, fps: Double, srcRate: Double) -> Int {
+        let px = Double(size.width * size.height)
+        var b = 12_000_000.0 * px / (1920.0 * 1080.0)
+        if fps > 45 { b *= 1.4 }
+        if srcRate > 0 { b = max(b, min(srcRate * 0.9, 25_000_000)) }
+        return Int(min(max(b, 4_000_000), 25_000_000))
+    }
+
+    static func randomOutputURL() -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("UniqueCopyOut", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let hex = (0..<6).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
@@ -326,22 +277,25 @@ final class VideoProcessor {
         return url
     }
 
-    static func even(_ v: CGFloat) -> CGFloat {
-        let n = Int((v / 2).rounded()) * 2
-        return CGFloat(max(2, n))
+    static func evenDown(_ v: CGFloat) -> CGFloat {
+        CGFloat(max(2, Int(v) / 2 * 2))
     }
 }
 
-
 // MARK: - Subject detection (Apple Vision, on device, free)
 
+struct SubjectInfo {
+    var rect: CGRect?
+    var hasPerson: Bool
+}
+
 enum SubjectDetector {
-    /// Samples a few frames and returns the union of the people / faces / salient regions found
-    /// as a normalized rect (origin bottom-left). Returns nil if nothing useful was found.
-    static func detect(asset: AVURLAsset) async -> CGRect? {
-        await Task.detached(priority: .userInitiated) { () -> CGRect? in
+    /// Samples a few frames: union of people / faces / salient regions (normalized, origin bottom-left),
+    /// plus whether any person or face was seen (gates the clothing tint).
+    static func detect(asset: AVURLAsset) async -> SubjectInfo {
+        await Task.detached(priority: .userInitiated) { () -> SubjectInfo in
             let seconds = asset.duration.seconds
-            guard seconds.isFinite, seconds > 0 else { return nil }
+            guard seconds.isFinite, seconds > 0 else { return SubjectInfo(rect: nil, hasPerson: false) }
             let gen = AVAssetImageGenerator(asset: asset)
             gen.appliesPreferredTrackTransform = true
             gen.maximumSize = CGSize(width: 640, height: 640)
@@ -349,16 +303,19 @@ enum SubjectDetector {
             gen.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
 
             var union: CGRect?
+            var person = false
             for f in [0.1, 0.3, 0.5, 0.7, 0.9] {
                 let t = CMTime(seconds: seconds * f, preferredTimescale: 600)
                 guard let cg = try? gen.copyCGImage(at: t, actualTime: nil) else { continue }
-                if let r = subjectRect(in: cg) { union = union.map { $0.union(r) } ?? r }
+                let (r, p) = subjectRect(in: cg)
+                if p { person = true }
+                if let r = r { union = union.map { $0.union(r) } ?? r }
             }
-            return union
+            return SubjectInfo(rect: union, hasPerson: person)
         }.value
     }
 
-    private static func subjectRect(in image: CGImage) -> CGRect? {
+    private static func subjectRect(in image: CGImage) -> (CGRect?, Bool) {
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         let faces = VNDetectFaceRectanglesRequest()
         let humans = VNDetectHumanRectanglesRequest()
@@ -368,11 +325,12 @@ enum SubjectDetector {
         var boxes: [CGRect] = []
         boxes += (humans.results ?? []).map { $0.boundingBox }
         boxes += (faces.results ?? []).map { $0.boundingBox }
+        let person = !boxes.isEmpty
         if boxes.isEmpty {
             boxes += (saliency.results?.first?.salientObjects ?? []).map { $0.boundingBox }
         }
-        guard var u = boxes.first else { return nil }
+        guard var u = boxes.first else { return (nil, person) }
         for b in boxes.dropFirst() { u = u.union(b) }
-        return u
+        return (u, person)
     }
 }

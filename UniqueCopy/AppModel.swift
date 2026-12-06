@@ -11,14 +11,18 @@ final class AppModel: ObservableObject {
     @Published var progress: Double = 0
     @Published var status: String = ""
     @Published var errorText: String?
+    @Published var errorDetails: String = ""
+    @Published var detailsCopied = false
     @Published var outputURL: URL?
     @Published var summary: String = ""
+    @Published var levelNote: String = ""
     @Published var savedToPhotos = false
     @Published var saveMessage: String?
 
     @Published var keywords: String = ""
     @Published var caption: String = ""
     @Published var captionCopied = false
+    @Published var hookText: String = ""
 
     private let processor = VideoProcessor()
 
@@ -30,6 +34,8 @@ final class AppModel: ObservableObject {
         savedToPhotos = false
         saveMessage = nil
         errorText = nil
+        errorDetails = ""
+        levelNote = ""
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         let asset = AVURLAsset(url: url)
         let secs = asset.duration.seconds
@@ -38,9 +44,10 @@ final class AppModel: ObservableObject {
         if secs.isFinite && secs > 90 { pickedInfo += "\nLong video — export may take a while." }
     }
 
-    /// One-tap mode: Strong strength, grain on, no mirror, subject-aware framing, auto-saves to Photos.
+    /// One-tap mode: Strong, grain, clothing tint and auto-cut on, no mirror; keeps your hook-text choice.
     func startAuto() {
-        options = CopyOptions(strength: .strong, noise: true, mirror: false)
+        options = CopyOptions(strength: .strong, noise: true, mirror: false, clothingTint: true, autoCut: true,
+                              hookText: options.hookText, hookString: hookText)
         start()
     }
 
@@ -48,12 +55,16 @@ final class AppModel: ObservableObject {
         guard let input = pickedURL, !isWorking else { return }
         isWorking = true
         errorText = nil
+        errorDetails = ""
+        detailsCopied = false
         outputURL = nil
         savedToPhotos = false
         saveMessage = nil
+        levelNote = ""
         progress = 0
-        status = "Finding the subject, then processing… keep the app open"
-        let opts = options
+        status = "Analyzing, then processing… keep the app open"
+        var opts = options
+        opts.hookString = hookText
         let t0 = Date()
         UIApplication.shared.isIdleTimerDisabled = true
         Task {
@@ -68,13 +79,23 @@ final class AppModel: ObservableObject {
                             String(format: "zoom %.1f%%", Double(p.zoom - 1) * 100),
                             String(format: "speed %.3fx", p.speed)]
                 bits.append(contentsOf: result.notes)
+                if result.cutCount > 0 {
+                    // already in notes as "cut X dead spots (Y s)"
+                }
                 summary = bits.joined(separator: " · ")
+                if result.levelIndex == 0 {
+                    levelNote = "All effects applied."
+                } else {
+                    levelNote = "Saved using fallback level \(result.levelIndex): \(result.levelName). Some effects were skipped for this video."
+                    errorDetails = result.log.joined(separator: "\n\n")
+                }
                 progress = 1
                 status = "Done"
                 if caption.isEmpty { generateCaption() }
                 await saveToPhotos()
             } catch {
                 errorText = error.localizedDescription
+                errorDetails = (error as? ProcessorError)?.details ?? describeError(error)
                 status = "Failed"
             }
             isWorking = false
@@ -82,8 +103,15 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func copyErrorDetails() {
+        let header = "Unique Copy 2.1 error details\n\(errorText ?? "")\n\n"
+        UIPasteboard.general.string = header + errorDetails
+        detailsCopied = true
+    }
+
     func generateCaption() {
         caption = CaptionGenerator.generate(keywords: keywords)
+        hookText = String(CaptionGenerator.lastHook.prefix(90))
         captionCopied = false
     }
 
