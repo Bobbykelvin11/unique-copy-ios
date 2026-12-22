@@ -13,78 +13,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-
-  test:
-    name: Simulator export tests
-    runs-on: macos-15
-    continue-on-error: true
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-      HOMEBREW_NO_INSTALL_CLEANUP: "1"
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Select the newest stable Xcode
-        run: |
-          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -vi beta | sort -V | tail -1 || true)
-          if [ -z "$X" ]; then X=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | grep -vi beta | sort -V | tail -1 || true); fi
-          if [ -n "$X" ]; then sudo xcode-select -s "$X/Contents/Developer"; fi
-          xcodebuild -version
-
-      - name: Generate AppIcon
-        run: |
-          python3 -m venv "$RUNNER_TEMP/icon-venv"
-          "$RUNNER_TEMP/icon-venv/bin/pip" install --quiet pillow
-          "$RUNNER_TEMP/icon-venv/bin/python" scripts/generate_icon.py
-
-      - name: Install XcodeGen
-        run: brew install xcodegen || brew upgrade xcodegen
-
-      - name: Generate project
-        run: xcodegen generate
-
-      - name: Pick an iPhone simulator
-        run: |
-          UDID=$(xcrun simctl list devices available -j | python3 -c "
-          import json,sys
-          d=json.load(sys.stdin)['devices']
-          c=[(k,x) for k,v in d.items() if 'iOS' in k for x in v if 'iPhone' in x['name']]
-          c.sort(key=lambda kx:(kx[0], kx[1]['name']))
-          print(c[-1][1]['udid'])
-          ")
-          echo "UDID=$UDID" >> "$GITHUB_ENV"
-          echo "Using simulator $UDID"
-          xcrun simctl boot "$UDID" || true
-          xcrun simctl bootstatus "$UDID" -b || true
-
-      - name: Run tests
-        run: |
-          rm -f /tmp/uc-test-report.txt; rm -rf /tmp/uc-test-out
-          set +e
-          xcodebuild test -project UniqueCopy.xcodeproj -scheme UniqueCopy \
-            -destination "id=$UDID" -parallel-testing-enabled NO \
-            CODE_SIGNING_ALLOWED=NO > test.log 2>&1
-          echo "xcodebuild exit: $?"
-          grep -E "error:|Test Case .*(passed|failed)|Executed|SKIP|\*\* TEST" test.log | sort -u | head -150
-          echo "=========== REPORT ==========="
-          cat /tmp/uc-test-report.txt || true
-          grep -F "[UC-TEST]" test.log | head -200 || true
-          mkdir -p test-artifacts; cp /tmp/uc-test-report.txt test-artifacts/ 2>/dev/null || true
-          cp -R /tmp/uc-test-out test-artifacts/ 2>/dev/null || true
-          grep -q "TEST SUCCEEDED" test.log
-
-      - name: Upload test artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-results
-          path: |
-            test.log
-            test-artifacts
-          if-no-files-found: ignore
   ipa:
-    name: Build unsigned iOS IPA
+    name: Build, test, and package unsigned iOS IPA
     runs-on: macos-15
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -137,6 +67,36 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :NSSpeechRecognitionUsageDescription" "$APP/Info.plist"
           ls -la "$APP"
 
+      - name: Pick an iPhone simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)['devices']
+          c=[(k,x) for k,v in d.items() if 'iOS' in k for x in v if 'iPhone' in x['name']]
+          c.sort(key=lambda kx:(kx[0], kx[1]['name']))
+          print(c[-1][1]['udid'])
+          ")
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          echo "Using simulator $UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b || true
+
+      - name: Run tests
+        run: |
+          rm -f /tmp/uc-test-report.txt; rm -rf /tmp/uc-test-out
+          set +e
+          xcodebuild test -project UniqueCopy.xcodeproj -scheme UniqueCopy \
+            -destination "id=$UDID" -parallel-testing-enabled NO \
+            CODE_SIGNING_ALLOWED=NO > test.log 2>&1
+          echo "xcodebuild exit: $?"
+          grep -E "error:|Test Case .*(passed|failed)|Executed|SKIP|\*\* TEST" test.log | sort -u | head -150
+          echo "=========== REPORT ==========="
+          cat /tmp/uc-test-report.txt || true
+          grep -F "[UC-TEST]" test.log | head -200 || true
+          mkdir -p test-artifacts; cp /tmp/uc-test-report.txt test-artifacts/ 2>/dev/null || true
+          cp -R /tmp/uc-test-out test-artifacts/ 2>/dev/null || true
+          grep -q "TEST SUCCEEDED" test.log
+
       - name: Package IPA
         run: |
           set -e
@@ -167,10 +127,12 @@ jobs:
             --title "Unique Copy v2.2 $TAG (unsigned IPA)" \
             --notes "v2.2 unsigned IPA (on-device VideoAnalyzer with Vision/OCR/Speech/NLP, video-aware non-repeating CaptionGenerator with 7 styles & niche hashtags, plus all v2.1 export fixes). Sign with your own certificate (zsign / Sideloadly / AltStore) before installing." --latest
 
-      - name: Upload logs
+      - name: Upload logs and test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ipa-build-logs
-          path: "*.log"
+          name: build-and-test-logs
+          path: |
+            *.log
+            test-artifacts
           if-no-files-found: ignore
