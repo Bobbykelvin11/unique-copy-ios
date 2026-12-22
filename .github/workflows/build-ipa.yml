@@ -79,8 +79,8 @@ jobs:
           cd ipa
           zip -qry ../UniqueCopy-unsigned.ipa Payload
           cd ..
-          cp UniqueCopy-unsigned.ipa UniqueCopy-v2.2.1-unsigned.ipa
-          ls -lh UniqueCopy-unsigned.ipa UniqueCopy-v2.2.1-unsigned.ipa
+          cp UniqueCopy-unsigned.ipa UniqueCopy-v2.2.2-unsigned.ipa
+          ls -lh UniqueCopy-unsigned.ipa UniqueCopy-v2.2.2-unsigned.ipa
           unzip -l UniqueCopy-unsigned.ipa | head -30
 
       - name: Upload IPA
@@ -89,7 +89,7 @@ jobs:
           name: UniqueCopy-ipa
           path: |
             UniqueCopy-unsigned.ipa
-            UniqueCopy-v2.2.1-unsigned.ipa
+            UniqueCopy-v2.2.2-unsigned.ipa
           if-no-files-found: error
 
       - name: Publish release
@@ -97,9 +97,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="build-${{ github.run_number }}"
-          gh release create "$TAG" UniqueCopy-unsigned.ipa UniqueCopy-v2.2.1-unsigned.ipa \
-            --title "Unique Copy v2.2.1 $TAG (unsigned IPA)" \
-            --notes "v2.2.1 crash/OOM fix: lightweight sequential VideoAnalyzer (3 frames @ 384px, fast OCR, autoreleasepool per frame/request, opt-in speech toggle off by default), never runs concurrently with video export, safe duration/caption handling." --latest
+          gh release create "$TAG" UniqueCopy-unsigned.ipa UniqueCopy-v2.2.2-unsigned.ipa \
+            --title "Unique Copy v2.2.2 $TAG (unsigned IPA)" \
+            --notes "v2.2.2: generic/unsafe Vision labels (adult, people, person, indoor...) blocked from topics, captions and hashtags; better talking-head captions. Includes v2.2.1 crash/OOM fix: lightweight sequential VideoAnalyzer (3 frames @ 384px, fast OCR, autoreleasepool per frame/request, opt-in speech toggle off by default), never runs concurrently with video export, safe duration/caption handling." --latest
 
       - name: Upload logs
         if: always()
