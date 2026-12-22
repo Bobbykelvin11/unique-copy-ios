@@ -280,7 +280,7 @@ enum VideoAnalyzer {
             }
 
             let rankedPrimary = labelScores.sorted { $0.value > $1.value }.map(\.key)
-            let rankedFallback = fallbackScores.sorted { $0.value > $0.value }.map(\.key)
+            let rankedFallback = fallbackScores.sorted { $0.value > $1.value }.map(\.key)
             let finalLabels = Array((rankedPrimary.isEmpty ? rankedFallback : rankedPrimary).prefix(8))
             let ocrLines = ocrOrder.compactMap { ocrSeen[$0] }.prefix(8).map { $0 }
             let avgFaces = framesAnalyzed > 0 ? Double(totalFaces) / Double(framesAnalyzed) : 0

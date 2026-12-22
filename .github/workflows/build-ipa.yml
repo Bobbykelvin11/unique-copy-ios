@@ -38,7 +38,11 @@ jobs:
           "$RUNNER_TEMP/icon-venv/bin/python" scripts/generate_icon.py
 
       - name: Install XcodeGen
-        run: brew install xcodegen || brew upgrade xcodegen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            curl -sL https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip"               && unzip -qo "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen-bin"               && sudo cp "$RUNNER_TEMP/xcodegen-bin/xcodegen/bin/xcodegen" /usr/local/bin/xcodegen               && sudo chmod +x /usr/local/bin/xcodegen               || brew install xcodegen
+          fi
+          xcodegen --version
 
       - name: Generate project
         run: xcodegen generate
@@ -131,7 +135,11 @@ jobs:
           "$RUNNER_TEMP/icon-venv/bin/python" scripts/generate_icon.py
 
       - name: Install XcodeGen
-        run: brew install xcodegen || brew upgrade xcodegen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            curl -sL https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip"               && unzip -qo "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen-bin"               && sudo cp "$RUNNER_TEMP/xcodegen-bin/xcodegen/bin/xcodegen" /usr/local/bin/xcodegen               && sudo chmod +x /usr/local/bin/xcodegen               || brew install xcodegen
+          fi
+          xcodegen --version
 
       - name: Generate project
         run: xcodegen generate
