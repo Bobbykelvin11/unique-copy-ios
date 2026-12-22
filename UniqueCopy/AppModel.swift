@@ -19,16 +19,21 @@ final class AppModel: ObservableObject {
     @Published var savedToPhotos = false
     @Published var saveMessage: String?
 
+    @Published var analysis: VideoAnalysis?
+    @Published var isAnalyzing = false
+
     @Published var keywords: String = ""
     @Published var caption: String = ""
     @Published var captionCopied = false
     @Published var hookText: String = ""
 
     private let processor = VideoProcessor()
+    private var analysisTask: Task<Void, Never>?
 
     func didPick(url: URL?, error: String?) {
         if let error = error { errorText = error; return }
         guard let url = url else { return }
+        analysisTask?.cancel()
         pickedURL = url
         outputURL = nil
         savedToPhotos = false
@@ -36,12 +41,37 @@ final class AppModel: ObservableObject {
         errorText = nil
         errorDetails = ""
         levelNote = ""
+        analysis = nil
+        caption = ""
+        captionCopied = false
+        hookText = ""
+
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         let asset = AVURLAsset(url: url)
         let secs = asset.duration.seconds
         let dur = secs.isFinite ? String(format: "%d:%02d", Int(secs) / 60, Int(secs) % 60) : "?"
         pickedInfo = "Video ready · \(dur) · \(String(format: "%.1f", Double(size) / 1_048_576)) MB"
         if secs.isFinite && secs > 90 { pickedInfo += "\nLong video — export may take a while." }
+
+        startAnalysis(for: url)
+    }
+
+    func startAnalysis(for url: URL) {
+        analysisTask?.cancel()
+        isAnalyzing = true
+        analysisTask = Task {
+            let result = await VideoAnalyzer.analyze(url: url, allowSpeech: true)
+            guard !Task.isCancelled, self.pickedURL == url else { return }
+            self.analysis = result
+            self.isAnalyzing = false
+            if self.caption.isEmpty {
+                let fresh = CaptionGenerator.generate(keywords: self.keywords, analysis: result)
+                self.caption = fresh
+                if self.hookText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.hookText = String(CaptionGenerator.lastHook.prefix(90))
+                }
+            }
+        }
     }
 
     /// One-tap mode: Strong, grain, clothing tint and auto-cut on, no mirror; keeps your hook-text choice.
@@ -63,11 +93,20 @@ final class AppModel: ObservableObject {
         levelNote = ""
         progress = 0
         status = "Analyzing, then processing… keep the app open"
-        var opts = options
-        opts.hookString = hookText
         let t0 = Date()
         UIApplication.shared.isIdleTimerDisabled = true
         Task {
+            // If hook text is enabled and empty, wait for in-flight video analysis so it can pull a video-aware hook.
+            if options.hookText && hookText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if let task = analysisTask { await task.value }
+                if hookText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let fresh = CaptionGenerator.generate(keywords: keywords, analysis: analysis)
+                    if caption.isEmpty { caption = fresh }
+                    hookText = String(CaptionGenerator.lastHook.prefix(90))
+                }
+            }
+            var opts = options
+            opts.hookString = hookText
             do {
                 let result = try await processor.process(inputURL: input, options: opts) { p in
                     Task { @MainActor in self.progress = max(self.progress, min(p, 1)) }
@@ -79,9 +118,6 @@ final class AppModel: ObservableObject {
                             String(format: "zoom %.1f%%", Double(p.zoom - 1) * 100),
                             String(format: "speed %.3fx", p.speed)]
                 bits.append(contentsOf: result.notes)
-                if result.cutCount > 0 {
-                    // already in notes as "cut X dead spots (Y s)"
-                }
                 summary = bits.joined(separator: " · ")
                 if result.levelIndex == 0 {
                     levelNote = "All effects applied."
@@ -104,13 +140,25 @@ final class AppModel: ObservableObject {
     }
 
     func copyErrorDetails() {
-        let header = "Unique Copy 2.1 error details\n\(errorText ?? "")\n\n"
+        let header = "Unique Copy 2.2 error details\n\(errorText ?? "")\n\n"
         UIPasteboard.general.string = header + errorDetails
         detailsCopied = true
     }
 
     func generateCaption() {
-        caption = CaptionGenerator.generate(keywords: keywords)
+        if let url = pickedURL, analysis == nil {
+            if !isAnalyzing { startAnalysis(for: url) }
+            Task {
+                if let task = analysisTask { await task.value }
+                applyFreshCaption()
+            }
+            return
+        }
+        applyFreshCaption()
+    }
+
+    private func applyFreshCaption() {
+        caption = CaptionGenerator.generate(keywords: keywords, analysis: analysis)
         hookText = String(CaptionGenerator.lastHook.prefix(90))
         captionCopied = false
     }

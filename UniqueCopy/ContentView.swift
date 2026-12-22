@@ -48,6 +48,34 @@ struct ContentView: View {
                         Text(model.pickedInfo)
                             .font(.system(size: 14))
                             .foregroundColor(muted)
+                        if model.isAnalyzing {
+                            HStack(spacing: 8) {
+                                ProgressView().tint(accent).scaleEffect(0.85)
+                                Text("Analyzing video…")
+                                    .font(.system(size: 13))
+                                    .foregroundColor(accent)
+                            }
+                        } else if let a = model.analysis {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Detected: " + a.summaryChips.joined(separator: " · "))
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(accent)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        ForEach(a.summaryChips, id: \.self) { chip in
+                                            Text(chip)
+                                                .font(.system(size: 12, weight: .medium))
+                                                .foregroundColor(.white)
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 4)
+                                                .background(bg)
+                                                .cornerRadius(999)
+                                                .overlay(RoundedRectangle(cornerRadius: 999).stroke(line))
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     .padding(16).background(card).cornerRadius(16)
                     .overlay(RoundedRectangle(cornerRadius: 16).stroke(line))
@@ -234,9 +262,21 @@ struct CaptionHelperCard: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("CAPTION HELPER")
                 .font(.system(size: 12, weight: .semibold)).foregroundColor(muted)
-            Text("Type a few keywords, then generate a fresh caption and hashtags. Each tap comes out differently.")
+            Text("Analyzes your video on-device for scenes, on-screen text, and speech, then writes a fresh caption & relevant hashtags. Add optional keywords below.")
                 .font(.system(size: 12)).foregroundColor(muted)
-            TextField("Keywords (comma or space separated)", text: $model.keywords)
+            if model.isAnalyzing {
+                HStack(spacing: 8) {
+                    ProgressView().tint(accent).scaleEffect(0.8)
+                    Text("Analyzing video for topics & hashtags…")
+                        .font(.system(size: 12))
+                        .foregroundColor(accent)
+                }
+            } else if let a = model.analysis, a.hasContent {
+                Text("Using video topics: " + a.summaryChips.joined(separator: ", "))
+                    .font(.system(size: 12))
+                    .foregroundColor(accent)
+            }
+            TextField("Optional extra keywords (comma or space separated)", text: $model.keywords)
                 .foregroundColor(.white)
                 .padding(10)
                 .background(bg)
