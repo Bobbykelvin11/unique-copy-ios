@@ -2,6 +2,8 @@ import XCTest
 import CoreImage
 import CoreVideo
 import CoreGraphics
+import AVFoundation
+import UIKit
 @testable import UniqueCopy
 
 final class UnitTests: XCTestCase {
@@ -154,5 +156,170 @@ final class UnitTests: XCTestCase {
             XCTAssertLessThanOrEqual(bottom, subject.minY + 0.0001)
             XCTAssertGreaterThanOrEqual(bottom + 1 / z, subject.maxY - 0.0001)
         }
+    }
+
+    // MARK: v2.2 On-Device Video Analyzer (Vision OCR + Classification + NLP)
+
+    private func makeTextOverlayVideo(url: URL, lines: [String]) throws {
+        try? FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let w = 480, h = 640, fps = 15, totalFrames = 30
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let vset: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: w,
+            AVVideoHeightKey: h,
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 2_000_000]
+        ]
+        let vin = AVAssetWriterInput(mediaType: .video, outputSettings: vset)
+        vin.expectsMediaDataInRealTime = false
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: vin,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: w,
+                kCVPixelBufferHeightKey as String: h
+            ]
+        )
+        writer.add(vin)
+        guard writer.startWriting() else { throw FixtureError("startWriting failed") }
+        writer.startSession(atSourceTime: .zero)
+
+        // Render high-contrast text banner once via UIKit + Core Image
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        fmt.opaque = true
+        let uiImg = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: fmt).image { ctx in
+            UIColor(red: 0.08, green: 0.10, blue: 0.14, alpha: 1).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            let style = NSMutableParagraphStyle()
+            style.alignment = .center
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 42, weight: .heavy),
+                .foregroundColor: UIColor.white,
+                .paragraphStyle: style
+            ]
+            for (idx, line) in lines.enumerated() {
+                let rect = CGRect(x: 24, y: 180 + idx * 80, width: w - 48, height: 64)
+                (line as NSString).draw(in: rect, withAttributes: attrs)
+            }
+        }
+        let ciCtx = CIContext()
+        let baseCI = CIImage(cgImage: uiImg.cgImage!)
+
+        for f in 0..<totalFrames {
+            while !vin.isReadyForMoreMediaData { usleep(2000) }
+            var pb: CVPixelBuffer?
+            if let pool = adaptor.pixelBufferPool {
+                CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
+            }
+            guard let buf = pb else { throw FixtureError("no pixel buffer") }
+            ciCtx.render(baseCI, to: buf)
+            let pts = CMTime(value: Int64(f), timescale: Int32(fps))
+            guard adaptor.append(buf, withPresentationTime: pts) else {
+                throw FixtureError("append failed at frame \(f)")
+            }
+        }
+        vin.markAsFinished()
+        let sem = DispatchSemaphore(value: 0)
+        writer.finishWriting { sem.signal() }
+        sem.wait()
+        guard writer.status == .completed else { throw FixtureError("finish failed") }
+    }
+
+    func testVideoAnalyzer_detectsBurnedInTextAndTopics() async throws {
+        let url = URL(fileURLWithPath: "/tmp/uc-test-out/analyzer-text-fixture.mp4")
+        try makeTextOverlayVideo(url: url, lines: ["MORNING WORKOUT", "GYM FITNESS TIPS"])
+        let analysis = await VideoAnalyzer.analyze(url: url, allowSpeech: false)
+        Report.log("UNIT analyzer: category=\(analysis.category.rawValue) ocr=\(analysis.ocrLines) visual=\(analysis.visualLabels) topics=\(analysis.topics) keywords=\(analysis.suggestedKeywords) chips=\(analysis.summaryChips)")
+        XCTAssertFalse(analysis.ocrLines.isEmpty, "OCR should detect burned-in text")
+        let joinedOCR = analysis.ocrLines.joined(separator: " ").lowercased()
+        XCTAssertTrue(joinedOCR.contains("workout") || joinedOCR.contains("gym") || joinedOCR.contains("fitness"),
+                      "OCR should contain workout/gym/fitness, got: \(analysis.ocrLines)")
+        XCTAssertFalse(analysis.topics.isEmpty, "topics should not be empty")
+        XCTAssertFalse(analysis.suggestedKeywords.isEmpty, "suggestedKeywords should not be empty")
+        XCTAssertEqual(analysis.category, .fitness, "category should be Fitness")
+    }
+
+    // MARK: v2.2 Video-Aware & Non-Repetitive Captions (100 Consecutive Runs)
+
+    func testCaptions_videoAwareAndNonRepetitive100() {
+        CaptionGenerator.resetHistory()
+        let analysis = VideoAnalysis(
+            topics: ["push day", "workout", "gym", "dumbbells", "chest", "fitness"],
+            visualLabels: ["gym", "dumbbell", "weightlifting"],
+            ocrLines: ["PUSH DAY ROUTINE"],
+            spokenSnippet: "Three chest exercises that actually grew my upper chest",
+            isTalkingHead: true,
+            faceCountAvg: 1.0,
+            category: .fitness,
+            suggestedKeywords: ["push day", "workout", "gym", "chest", "dumbbells", "fitness"],
+            summaryChips: ["Fitness", "Push Day", "Workout", "Gym", "Talking head"]
+        )
+
+        let expectedTerms = ["push day", "workout", "gym", "dumbbells", "chest", "fitness", "routine", "exercises"]
+        let fitnessNiche = Set((CaptionGenerator.categoryHashtags[.fitness] ?? []).map { "#" + $0.lowercased() }
+                               + ["#pushday", "#workout", "#gym", "#chest", "#dumbbells", "#fitness"])
+
+        var prevCap = ""
+        var prevStyle: CaptionStyle?
+        var allCaptions: [String] = []
+        var seenStyles = Set<CaptionStyle>()
+        var topicMentions = 0
+        var relevantTagLines = 0
+
+        for i in 0..<100 {
+            let cap = CaptionGenerator.generate(keywords: "", analysis: analysis)
+            let style = CaptionGenerator.lastStyle
+            XCTAssertFalse(cap.contains("{"), "placeholder left at \(i): \(cap)")
+            XCTAssertFalse(cap.contains("  "), "double space at \(i): \(cap)")
+            XCTAssertNotEqual(cap, prevCap, "consecutive duplicate caption at \(i)")
+            if let ps = prevStyle {
+                XCTAssertNotEqual(style, ps, "consecutive duplicate style at \(i)")
+            }
+            prevCap = cap
+            prevStyle = style
+            allCaptions.append(cap)
+            seenStyles.insert(style)
+
+            let lines = cap.components(separatedBy: "\n").filter { !$0.isEmpty }
+            let tagLines = lines.filter { $0.hasPrefix("#") }
+            XCTAssertEqual(tagLines.count, 1, "expected 1 hashtag line at \(i): \(cap)")
+            let tags = tagLines[0].split(separator: " ").map(String.init)
+            XCTAssertTrue((5...8).contains(tags.count), "expected 5-8 hashtags at \(i), got \(tags.count): \(cap)")
+            XCTAssertEqual(Set(tags).count, tags.count, "duplicate hashtag at \(i): \(cap)")
+
+            let bodyLower = lines.filter { !$0.hasPrefix("#") }.joined(separator: " ").lowercased()
+            if expectedTerms.contains(where: { bodyLower.contains($0) }) {
+                topicMentions += 1
+            }
+            if tags.contains(where: { fitnessNiche.contains($0.lowercased()) }) {
+                relevantTagLines += 1
+            }
+        }
+
+        let uniqueCount = Set(allCaptions).count
+        Report.log("UNIT v2.2 captions (100 w/ VideoAnalysis): unique=\(uniqueCount)/100 styles=\(seenStyles.count)/7 topicMentions=\(topicMentions)/100 relevantTagLines=\(relevantTagLines)/100")
+        for s in allCaptions.prefix(5) {
+            Report.log("UNIT v2.2 sample:\n" + s + "\n---")
+        }
+
+        XCTAssertGreaterThanOrEqual(uniqueCount, 90, "expected >= 90 unique captions out of 100")
+        XCTAssertGreaterThanOrEqual(seenStyles.count, 6, "expected >= 6 distinct styles")
+        XCTAssertGreaterThanOrEqual(topicMentions, 85, "expected >= 85 captions referencing video content")
+        XCTAssertGreaterThanOrEqual(relevantTagLines, 95, "expected >= 95 hashtag lines with niche/topic tags")
+
+        // Also verify 100 consecutive captions with NO analysis & NO keywords still never repeat consecutively
+        CaptionGenerator.resetHistory()
+        var prevEmpty = ""
+        var emptyCaps: [String] = []
+        for i in 0..<100 {
+            let c = CaptionGenerator.generate(keywords: "", analysis: nil)
+            XCTAssertNotEqual(c, prevEmpty, "consecutive duplicate (no analysis) at \(i)")
+            prevEmpty = c
+            emptyCaps.append(c)
+        }
+        Report.log("UNIT v2.2 captions (100 empty): unique=\(Set(emptyCaps).count)/100")
+        XCTAssertGreaterThanOrEqual(Set(emptyCaps).count, 80)
     }
 }

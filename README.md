@@ -22,3 +22,9 @@ Build: GitHub Actions (`build-ipa`) produces an **unsigned** IPA (release asset 
 - Clothing tint, optional Hook text, longer start trim, Auto cut of dead spots.
 - Much richer caption helper (works with no keywords, has Regenerate).
 - CI also runs an iOS-simulator XCTest job that exports synthetic SDR and HDR clips at every strength.
+
+## v2.2
+
+- **On-device Video Analyzer** (`VideoAnalyzer.swift`): samples 6 frames with Apple Vision (`VNClassifyImageRequest`, `VNRecognizeTextRequest`, `VNDetectFaceRectanglesRequest`), optionally transcribes up to 30s of speech on-device (`SFSpeechRecognizer`), and extracts ranked topics & keywords with `NaturalLanguage` (`NLTagger`).
+- **Video-aware Caption Generator** (`CaptionGenerator.swift`): 7 distinct caption styles, topic/OCR/speech-grounded hooks, 18-category niche hashtag pools (5–8 tags), and deep `UserDefaults` anti-repeat ring buffers so Generate / Regenerate never repeat captions.
+- Keeps all v2.1 reader/writer export, fallback ladder, auto-cut, hook text, and clothing tint features intact.

@@ -134,6 +134,7 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist" | grep -qx com.bobbymediaco.uniquecopy
           /usr/libexec/PlistBuddy -c "Print :NSPhotoLibraryUsageDescription" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :NSPhotoLibraryAddUsageDescription" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSSpeechRecognitionUsageDescription" "$APP/Info.plist"
           ls -la "$APP"
 
       - name: Package IPA
@@ -144,8 +145,8 @@ jobs:
           cd ipa
           zip -qry ../UniqueCopy-unsigned.ipa Payload
           cd ..
-          cp UniqueCopy-unsigned.ipa UniqueCopy-v2.1-unsigned.ipa
-          ls -lh UniqueCopy-unsigned.ipa UniqueCopy-v2.1-unsigned.ipa
+          cp UniqueCopy-unsigned.ipa UniqueCopy-v2.2-unsigned.ipa
+          ls -lh UniqueCopy-unsigned.ipa UniqueCopy-v2.2-unsigned.ipa
           unzip -l UniqueCopy-unsigned.ipa | head -30
 
       - name: Upload IPA
@@ -154,7 +155,7 @@ jobs:
           name: UniqueCopy-ipa
           path: |
             UniqueCopy-unsigned.ipa
-            UniqueCopy-v2.1-unsigned.ipa
+            UniqueCopy-v2.2-unsigned.ipa
           if-no-files-found: error
 
       - name: Publish release
@@ -162,9 +163,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="build-${{ github.run_number }}"
-          gh release create "$TAG" UniqueCopy-unsigned.ipa UniqueCopy-v2.1-unsigned.ipa \
-            --title "Unique Copy v2.1 $TAG (unsigned IPA)" \
-            --notes "v2.1 unsigned IPA (reader/writer export engine with fallback ladder, clothing tint, hook text, auto-cut, richer captions). Sign with your own certificate (zsign / Sideloadly / AltStore) before installing." --latest
+          gh release create "$TAG" UniqueCopy-unsigned.ipa UniqueCopy-v2.2-unsigned.ipa \
+            --title "Unique Copy v2.2 $TAG (unsigned IPA)" \
+            --notes "v2.2 unsigned IPA (on-device VideoAnalyzer with Vision/OCR/Speech/NLP, video-aware non-repeating CaptionGenerator with 7 styles & niche hashtags, plus all v2.1 export fixes). Sign with your own certificate (zsign / Sideloadly / AltStore) before installing." --latest
 
       - name: Upload logs
         if: always()

@@ -7,7 +7,7 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "2.1.0"
+    MARKETING_VERSION: "2.2.0"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
     DEVELOPMENT_TEAM: ""
@@ -41,6 +41,7 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         NSPhotoLibraryUsageDescription: "Unique Copy lets you pick one of your own videos from Photos to make a slightly different copy."
         NSPhotoLibraryAddUsageDescription: "Unique Copy saves the new copy of your video to your Photos library."
+        NSSpeechRecognitionUsageDescription: "Reads speech in your video on-device to write matching captions and hashtags."
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bobbymediaco.uniquecopy
