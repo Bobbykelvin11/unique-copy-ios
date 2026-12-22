@@ -322,4 +322,29 @@ final class UnitTests: XCTestCase {
         Report.log("UNIT v2.2 captions (100 empty): unique=\(Set(emptyCaps).count)/100")
         XCTAssertGreaterThanOrEqual(Set(emptyCaps).count, 80)
     }
+
+    // MARK: v2.2.2 generic/unsafe labels never leak into topics, captions or hashtags
+
+    func testGenericLabelsNeverLeak() {
+        let banned = ["adult", "adults", "person", "people", "indoor"]
+        for b in banned { XCTAssertTrue(VideoAnalyzer.isBlocked(b), "\(b) must be blocked") }
+        let leaky = VideoAnalysis(
+            topics: ["adult", "adults", "people", "indoor"], visualLabels: ["adult", "person", "indoor"],
+            ocrLines: [], spokenSnippet: "", isTalkingHead: true, faceCountAvg: 1,
+            category: .general, suggestedKeywords: ["adults", "person", "people"], summaryChips: ["Talking clip"])
+        CaptionGenerator.resetHistory()
+        var prev = ""
+        for i in 0..<100 {
+            let cap = CaptionGenerator.generate(keywords: "", analysis: leaky)
+            XCTAssertNotEqual(cap, prev, "duplicate at \(i)"); prev = cap
+            let words = cap.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted)
+            for b in banned { XCTAssertFalse(words.contains(b), "'\(b)' leaked at \(i): \(cap)") }
+            let tags = cap.components(separatedBy: "\n").filter { $0.hasPrefix("#") }.first?.split(separator: " ").map(String.init) ?? []
+            XCTAssertTrue((5...8).contains(tags.count), "5-8 tags at \(i): \(cap)")
+            XCTAssertEqual(Set(tags).count, tags.count)
+            XCTAssertFalse(cap.contains("{"))
+            if i < 4 { Report.log("UNIT v2.2.2 talking-head sample:\n" + cap + "\n---") }
+        }
+        Report.log("UNIT v2.2.2 generic-label leak test: 100 captions, none contain adult/adults/person/people/indoor")
+    }
 }

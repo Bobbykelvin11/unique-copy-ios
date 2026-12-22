@@ -54,19 +54,21 @@ struct VideoAnalysis: Equatable {
 /// Apple Speech (optional on-device transcription), and NaturalLanguage (keyword extraction).
 enum VideoAnalyzer {
 
-    // Overly generic Vision taxonomy identifiers to filter out when better labels exist.
-    private static let genericLabels: Set<String> = [
-        "structure", "material", "rectangle", "photograph", "screenshot", "image", "picture",
-        "adult", "people", "person", "human", "human face", "face", "portrait", "head",
-        "indoor", "outdoor", "room", "wall", "floor", "ceiling", "light", "lighting",
-        "shadow", "color", "pattern", "texture", "design", "object", "surface", "background",
-        "text", "font", "graphics", "diagram", "line", "circle", "square", "shape",
-        "conveyance", "machine", "device", "equipment", "furniture", "wood", "metal", "plastic",
-        "glass", "paper", "fabric", "cloth", "clothing", "apparel", "attire", "hand", "arm",
-        "leg", "body", "skin", "hair", "smile", "standing", "sitting", "event", "scene",
-        "daytime", "night", "darkness", "sky", "cloud", "ground", "area", "place", "location",
-        "building", "architecture", "window", "door", "table", "chair", "sign", "symbol", "logo"
-    ]
+    /// Generic / demographic / anatomical / unsafe words that must never become topics, captions or hashtags.
+    static let blockedWords: Set<String> = ["adult", "adults", "apparel", "architecture", "area", "areas", "arm", "arms", "attire", "babies", "baby", "background", "backgrounds", "bikini", "bodies", "body", "boy", "boys", "building", "buildings", "ceiling", "chair", "child", "children", "circle", "cloth", "clothes", "clothing", "cloud", "color", "colors", "colour", "conveyance", "crowd", "crowds", "darkness", "daytime", "design", "device", "devices", "diagram", "door", "elderly", "equipment", "event", "events", "explicit", "eye", "eyes", "fabric", "face", "faces", "female", "females", "floor", "floors", "font", "fonts", "furniture", "garment", "garments", "girl", "girls", "glass", "graphic", "graphics", "ground", "group", "groups", "hair", "hand", "hands", "head", "heads", "human", "human face", "humans", "image", "images", "individual", "individuals", "indoor", "indoors", "kid", "kids", "leg", "legs", "light", "lighting", "lights", "line", "lingerie", "location", "locations", "logo", "logos", "machine", "machines", "male", "males", "man", "material", "materials", "men", "metal", "mouth", "naked", "night", "nude", "nudity", "object", "objects", "outdoor", "outdoors", "paper", "pattern", "patterns", "people", "person", "persons", "photo", "photograph", "photographs", "photos", "picture", "pictures", "place", "places", "plastic", "portrait", "portraits", "rectangle", "room", "rooms", "scene", "scenes", "screenshot", "screenshots", "selfie", "selfies", "senior", "seniors", "sexy", "shadow", "shadows", "shape", "sign", "signs", "sitting", "skin", "sky", "smile", "smiles", "square", "standing", "structure", "structures", "surface", "swimwear", "symbol", "symbols", "table", "teen", "teenager", "teenagers", "teens", "text", "texts", "texture", "textures", "underwear", "wall", "walls", "window", "woman", "women", "wood", "youth"]
+
+    /// True if a label/keyword/phrase is generic or unsafe (any word in it is blocked).
+    static func isBlocked(_ raw: String) -> Bool {
+        let s = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty || blockedWords.contains(s) { return true }
+        let parts = s.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        if parts.isEmpty { return true }
+        if parts.contains(where: { blockedWords.contains($0) }) { return true }
+        let joined = parts.joined()
+        return blockedWords.contains(joined)
+    }
+
+    private static var genericLabels: Set<String> { blockedWords }
 
     private static let stopWords: Set<String> = [
         "this", "that", "these", "those", "with", "from", "have", "has", "had", "just", "really",
@@ -238,7 +240,7 @@ enum VideoAnalyzer {
                             for o in obs.prefix(10) where o.confidence >= 0.35 {
                                 let clean = normalizeLabel(o.identifier)
                                 guard clean.count >= 2 else { continue }
-                                if genericLabels.contains(clean) {
+                                if isBlocked(clean) {
                                     fallbackScores[clean, default: 0] += Double(o.confidence)
                                 } else {
                                     labelScores[clean, default: 0] += Double(o.confidence)
@@ -280,8 +282,7 @@ enum VideoAnalyzer {
             }
 
             let rankedPrimary = labelScores.sorted { $0.value > $1.value }.map(\.key)
-            let rankedFallback = fallbackScores.sorted { $0.value > $1.value }.map(\.key)
-            let finalLabels = Array((rankedPrimary.isEmpty ? rankedFallback : rankedPrimary).prefix(8))
+            let finalLabels = Array(rankedPrimary.prefix(8))   // never fall back to generic labels
             let ocrLines = ocrOrder.compactMap { ocrSeen[$0] }.prefix(8).map { $0 }
             let avgFaces = framesAnalyzed > 0 ? Double(totalFaces) / Double(framesAnalyzed) : 0
             let talkingHead = framesAnalyzed > 0 && (Double(framesWithFace) / Double(framesAnalyzed)) >= 0.4
@@ -433,7 +434,7 @@ enum VideoAnalyzer {
                 let rawWord = String(text[tokenRange]).lowercased()
                 let cleaned = rawWord.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
                 let word = String(String.UnicodeScalarView(cleaned))
-                guard word.count >= 3, !stopWords.contains(word) else {
+                guard word.count >= 3, !stopWords.contains(word), !isBlocked(word) else {
                     prevNounOrAdj = nil
                     return true
                 }
@@ -485,7 +486,7 @@ enum VideoAnalyzer {
 
         func add(_ raw: String) {
             let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard clean.count >= 2, !stopWords.contains(clean), !seen.contains(clean) else { return }
+            guard clean.count >= 2, !stopWords.contains(clean), !isBlocked(clean), !seen.contains(clean) else { return }
             seen.insert(clean)
             keywords.append(clean)
         }
@@ -500,7 +501,7 @@ enum VideoAnalyzer {
         var topicSeen = Set<String>()
         func addTopic(_ s: String) {
             let clean = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard clean.count >= 2, !topicSeen.contains(clean) else { return }
+            guard clean.count >= 2, !isBlocked(clean), !topicSeen.contains(clean) else { return }
             topicSeen.insert(clean)
             topics.append(clean)
         }
@@ -571,7 +572,7 @@ enum VideoAnalyzer {
             push(t.capitalized)
         }
         if isTalkingHead {
-            push(faceCountAvg >= 1.6 ? "Group" : "Talking head")
+            push(faceCountAvg >= 1.6 ? "Group clip" : "Talking clip")
         }
         if hasSpeech { push("Speech") }
         if !ocrLines.isEmpty { push("On-screen text") }

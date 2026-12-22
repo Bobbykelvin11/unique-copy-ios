@@ -415,9 +415,40 @@ enum CaptionGenerator {
         ]
     ]
 
+    private static let talkingHeadHooks: [String] = [
+        "Storytime: this genuinely happened to me last week.",
+        "I need to talk about this because nobody else will.",
+        "Okay, real talk for a second.",
+        "Let me tell you what I wish someone told me sooner.",
+        "This is your sign to hear me out until the end.",
+        "I said what I said, and I stand by it.",
+        "Hot take, and I'm not taking it back.",
+        "Be honest, have you ever felt this way too?",
+        "I was today years old when I realized this.",
+        "Nobody prepared me for how true this would be.",
+        "Stay with me, the ending makes it worth it.",
+        "This is going to sound wild, but hear me out.",
+        "Tell me I'm not the only one who thinks this.",
+        "I've been holding this in for way too long.",
+        "If this doesn't make sense yet, it will by the end.",
+        "Let's be real, we all needed to hear this today."
+    ]
+
+    static let creatorHashtags: [String] = [
+        "storytime", "realtalk", "tiktokcreator", "watchtilltheend", "relatable", "pov", "creatorsoftiktok",
+        "honestthoughts", "storytimetiktok", "unpopularopinion", "talkingtiktok", "thoughtsoftheday",
+        "letstalk", "hottake", "dailythoughts", "speakingfacts", "creatorlife", "lifelessons"
+    ]
+
+    /// Words that can never become a hashtag or topic, even when typed by the user.
+    static func hardBanned(_ raw: String) -> Bool {
+        let s = raw.lowercased().filter { $0.isLetter || $0.isNumber }
+        return ["adult", "adults", "nude", "naked", "nsfw", "sexy", "explicit"].contains(s)
+    }
+
     private static let discoveryTags: [String] = [
         "fyp", "foryou", "foryoupage", "explore", "trending", "viral", "discover",
-        "trendingnow", "fypage", "explorepage", "recommended", "reels", "tiktok", "blowthisup"
+        "trendingnow", "fypage", "explorepage", "recommended", "viralvideos", "tiktok", "blowthisup"
     ]
 
     // MARK: - Persistent Anti-Repeat Memory Keys
@@ -516,10 +547,10 @@ enum CaptionGenerator {
             seen.insert(clean)
             allTopics.append(clean)
         }
-        for k in userKeywords { addTopic(k) }
+        for k in userKeywords where !hardBanned(k) { addTopic(k) }
         if let a = analysis {
-            for k in a.suggestedKeywords { addTopic(k) }
-            for t in a.topics { addTopic(t) }
+            for k in a.suggestedKeywords where !VideoAnalyzer.isBlocked(k) { addTopic(k) }
+            for t in a.topics where !VideoAnalyzer.isBlocked(t) { addTopic(t) }
         }
 
         let primaryTopic: String? = allTopics.isEmpty ? nil : allTopics.prefix(min(5, allTopics.count)).randomElement()
@@ -667,7 +698,8 @@ enum CaptionGenerator {
             let line = capitalizeFirst(pick.1.replacingOccurrences(of: "{topic}", with: topic))
             return (line, pick.0)
         } else {
-            let pool = genericByStyle[style] ?? genericByStyle[.punchyHook] ?? ["Wait until the end."]
+            var pool = genericByStyle[style] ?? genericByStyle[.punchyHook] ?? ["Wait until the end."]
+            if isTalkingHead, style != .minimal { pool += talkingHeadHooks }
             let indexed = pool.enumerated().map { ("\(style.rawValue)-g-\($0.offset)", $0.element) }
             let pick = indexed.filter { !recentHooks.contains($0.0) }.randomElement() ?? indexed.randomElement() ?? ("fallback", "Watch this.")
             return (capitalizeFirst(pick.1), pick.0)
@@ -687,14 +719,14 @@ enum CaptionGenerator {
 
         // Build candidate buckets in priority order.
         var userBucket: [String] = []
-        for kw in userKeywords {
+        for kw in userKeywords where !hardBanned(kw) {
             let c = sanitizeTag(kw)
             if c.count >= 2 { userBucket.append("#" + c) }
         }
 
         var videoBucket: [String] = []
         if let a = analysis {
-            for kw in (a.suggestedKeywords + a.topics) {
+            for kw in (a.suggestedKeywords + a.topics) where !VideoAnalyzer.isBlocked(kw) {
                 let c = sanitizeTag(kw)
                 if c.count >= 3 { videoBucket.append("#" + c) }
             }
@@ -705,7 +737,8 @@ enum CaptionGenerator {
         }
         videoBucket = uniqueOrdered(videoBucket)
 
-        let nicheBucket = (categoryHashtags[category] ?? categoryHashtags[.general] ?? ["creator", "dailyclip"])
+        let talking = (analysis?.isTalkingHead ?? false) && category == .general
+        let nicheBucket = ((talking ? creatorHashtags : nil) ?? categoryHashtags[category] ?? categoryHashtags[.general] ?? ["creator", "dailyclip"])
             .map { "#" + sanitizeTag($0) }
             .filter { $0.count >= 3 }
         let discBucket = discoveryTags.map { "#" + $0 }
@@ -714,6 +747,9 @@ enum CaptionGenerator {
             var chosen: [String] = []
             func add(_ tag: String) {
                 guard !chosen.contains(tag), chosen.count < want else { return }
+                let bare = String(tag.dropFirst())
+                if hardBanned(bare) { return }
+                if VideoAnalyzer.isBlocked(bare) && !userBucket.contains(tag) { return }
                 chosen.append(tag)
             }
 
