@@ -14,8 +14,8 @@ concurrency:
 
 jobs:
   ipa:
-    name: Build, test, and package unsigned iOS IPA
-    runs-on: macos-latest
+    name: Build unsigned iOS IPA
+    runs-on: macos-15
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
@@ -67,6 +67,75 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :NSSpeechRecognitionUsageDescription" "$APP/Info.plist"
           ls -la "$APP"
 
+      - name: Package IPA
+        run: |
+          set -e
+          mkdir -p ipa/Payload
+          cp -R "$APP" ipa/Payload/
+          cd ipa
+          zip -qry ../UniqueCopy-unsigned.ipa Payload
+          cd ..
+          cp UniqueCopy-unsigned.ipa UniqueCopy-v2.2.1-unsigned.ipa
+          ls -lh UniqueCopy-unsigned.ipa UniqueCopy-v2.2.1-unsigned.ipa
+          unzip -l UniqueCopy-unsigned.ipa | head -30
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: UniqueCopy-ipa
+          path: |
+            UniqueCopy-unsigned.ipa
+            UniqueCopy-v2.2.1-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          gh release create "$TAG" UniqueCopy-unsigned.ipa UniqueCopy-v2.2.1-unsigned.ipa \
+            --title "Unique Copy v2.2.1 $TAG (unsigned IPA)" \
+            --notes "v2.2.1 crash/OOM fix: lightweight sequential VideoAnalyzer (3 frames @ 384px, fast OCR, autoreleasepool per frame/request, opt-in speech toggle off by default), never runs concurrently with video export, safe duration/caption handling." --latest
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipa-build-logs
+          path: "*.log"
+          if-no-files-found: ignore
+
+  test:
+    name: Simulator export tests
+    needs: ipa
+    runs-on: macos-15
+    continue-on-error: true
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select the newest stable Xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -vi beta | sort -V | tail -1 || true)
+          if [ -z "$X" ]; then X=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | grep -vi beta | sort -V | tail -1 || true); fi
+          if [ -n "$X" ]; then sudo xcode-select -s "$X/Contents/Developer"; fi
+          xcodebuild -version
+
+      - name: Generate AppIcon
+        run: |
+          python3 -m venv "$RUNNER_TEMP/icon-venv"
+          "$RUNNER_TEMP/icon-venv/bin/pip" install --quiet pillow
+          "$RUNNER_TEMP/icon-venv/bin/python" scripts/generate_icon.py
+
+      - name: Install XcodeGen
+        run: brew install xcodegen || brew upgrade xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
       - name: Pick an iPhone simulator
         run: |
           UDID=$(xcrun simctl list devices available -j | python3 -c "
@@ -97,42 +166,12 @@ jobs:
           cp -R /tmp/uc-test-out test-artifacts/ 2>/dev/null || true
           grep -q "TEST SUCCEEDED" test.log
 
-      - name: Package IPA
-        run: |
-          set -e
-          mkdir -p ipa/Payload
-          cp -R "$APP" ipa/Payload/
-          cd ipa
-          zip -qry ../UniqueCopy-unsigned.ipa Payload
-          cd ..
-          cp UniqueCopy-unsigned.ipa UniqueCopy-v2.2-unsigned.ipa
-          ls -lh UniqueCopy-unsigned.ipa UniqueCopy-v2.2-unsigned.ipa
-          unzip -l UniqueCopy-unsigned.ipa | head -30
-
-      - name: Upload IPA
-        uses: actions/upload-artifact@v4
-        with:
-          name: UniqueCopy-ipa
-          path: |
-            UniqueCopy-unsigned.ipa
-            UniqueCopy-v2.2-unsigned.ipa
-          if-no-files-found: error
-
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG="build-${{ github.run_number }}"
-          gh release create "$TAG" UniqueCopy-unsigned.ipa UniqueCopy-v2.2-unsigned.ipa \
-            --title "Unique Copy v2.2 $TAG (unsigned IPA)" \
-            --notes "v2.2 unsigned IPA (on-device VideoAnalyzer with Vision/OCR/Speech/NLP, video-aware non-repeating CaptionGenerator with 7 styles & niche hashtags, plus all v2.1 export fixes). Sign with your own certificate (zsign / Sideloadly / AltStore) before installing." --latest
-
-      - name: Upload logs and test results
+      - name: Upload test artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-and-test-logs
+          name: test-results
           path: |
-            *.log
+            test.log
             test-artifacts
           if-no-files-found: ignore

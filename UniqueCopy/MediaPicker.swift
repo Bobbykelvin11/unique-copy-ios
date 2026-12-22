@@ -35,6 +35,9 @@ struct MediaPicker: UIViewControllerRepresentable {
                 }
                 let dir = FileManager.default.temporaryDirectory.appendingPathComponent("UniqueCopyIn", isDirectory: true)
                 try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                if let oldFiles = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                    for f in oldFiles { try? FileManager.default.removeItem(at: f) }
+                }
                 let ext = url.pathExtension.isEmpty ? "mov" : url.pathExtension
                 let dest = dir.appendingPathComponent("in_\(UUID().uuidString).\(ext)")
                 do {
