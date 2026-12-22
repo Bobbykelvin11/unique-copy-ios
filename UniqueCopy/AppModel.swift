@@ -21,6 +21,7 @@ final class AppModel: ObservableObject {
 
     @Published var analysis: VideoAnalysis?
     @Published var isAnalyzing = false
+    @Published var listenToAudio = false
 
     @Published var keywords: String = ""
     @Published var caption: String = ""
@@ -34,6 +35,7 @@ final class AppModel: ObservableObject {
         if let error = error { errorText = error; return }
         guard let url = url else { return }
         analysisTask?.cancel()
+        analysisTask = nil
         pickedURL = url
         outputURL = nil
         savedToPhotos = false
@@ -42,26 +44,41 @@ final class AppModel: ObservableObject {
         errorDetails = ""
         levelNote = ""
         analysis = nil
+        isAnalyzing = false
         caption = ""
         captionCopied = false
         hookText = ""
 
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        let asset = AVURLAsset(url: url)
-        let secs = asset.duration.seconds
-        let dur = secs.isFinite ? String(format: "%d:%02d", Int(secs) / 60, Int(secs) % 60) : "?"
-        pickedInfo = "Video ready · \(dur) · \(String(format: "%.1f", Double(size) / 1_048_576)) MB"
-        if secs.isFinite && secs > 90 { pickedInfo += "\nLong video — export may take a while." }
+        let mb = String(format: "%.1f", Double(size) / 1_048_576)
+        pickedInfo = "Video ready · \(mb) MB"
 
-        startAnalysis(for: url)
+        // Load duration asynchronously (avoid blocking main thread) and guard against NaN/Inf/huge values.
+        Task {
+            let asset = AVURLAsset(url: url)
+            let secs = (try? await asset.load(.duration).seconds) ?? .nan
+            guard self.pickedURL == url else { return }
+            if secs.isFinite && secs >= 0 && secs < 86400 {
+                let totalSec = Int(secs)
+                let dur = String(format: "%d:%02d", totalSec / 60, totalSec % 60)
+                self.pickedInfo = "Video ready · \(dur) · \(mb) MB"
+                if secs > 90 { self.pickedInfo += "\nLong video — export may take a while." }
+            }
+            self.startAnalysis(for: url)
+        }
     }
 
     func startAnalysis(for url: URL) {
+        guard !isWorking else { return }
         analysisTask?.cancel()
         isAnalyzing = true
+        let useSpeech = listenToAudio
         analysisTask = Task {
-            let result = await VideoAnalyzer.analyze(url: url, allowSpeech: true)
-            guard !Task.isCancelled, self.pickedURL == url else { return }
+            let result = await VideoAnalyzer.analyze(url: url, allowSpeech: useSpeech)
+            guard !Task.isCancelled, self.pickedURL == url else {
+                if self.pickedURL == url { self.isAnalyzing = false }
+                return
+            }
             self.analysis = result
             self.isAnalyzing = false
             if self.caption.isEmpty {
@@ -72,6 +89,11 @@ final class AppModel: ObservableObject {
                 }
             }
         }
+    }
+
+    func onListenToAudioChanged() {
+        guard listenToAudio, let url = pickedURL, !isWorking else { return }
+        startAnalysis(for: url)
     }
 
     /// One-tap mode: Strong, grain, clothing tint and auto-cut on, no mirror; keeps your hook-text choice.
@@ -96,15 +118,23 @@ final class AppModel: ObservableObject {
         let t0 = Date()
         UIApplication.shared.isIdleTimerDisabled = true
         Task {
-            // If hook text is enabled and empty, wait for in-flight video analysis so it can pull a video-aware hook.
-            if options.hookText && hookText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                if let task = analysisTask { await task.value }
-                if hookText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let fresh = CaptionGenerator.generate(keywords: keywords, analysis: analysis)
-                    if caption.isEmpty { caption = fresh }
-                    hookText = String(CaptionGenerator.lastHook.prefix(90))
+            // Never run VideoAnalyzer concurrently with VideoProcessor (prevents Jetsam OOM on real iPhones).
+            if let task = analysisTask {
+                if options.hookText && hookText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    await task.value
+                } else {
+                    task.cancel()
+                    await task.value
                 }
+                analysisTask = nil
+                isAnalyzing = false
             }
+            if options.hookText && hookText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let fresh = CaptionGenerator.generate(keywords: keywords, analysis: analysis)
+                if caption.isEmpty { caption = fresh }
+                hookText = String(CaptionGenerator.lastHook.prefix(90))
+            }
+
             var opts = options
             opts.hookString = hookText
             do {
@@ -140,13 +170,13 @@ final class AppModel: ObservableObject {
     }
 
     func copyErrorDetails() {
-        let header = "Unique Copy 2.2 error details\n\(errorText ?? "")\n\n"
+        let header = "Unique Copy 2.2.1 error details\n\(errorText ?? "")\n\n"
         UIPasteboard.general.string = header + errorDetails
         detailsCopied = true
     }
 
     func generateCaption() {
-        if let url = pickedURL, analysis == nil {
+        if let url = pickedURL, analysis == nil, !isWorking {
             if !isAnalyzing { startAnalysis(for: url) }
             Task {
                 if let task = analysisTask { await task.value }

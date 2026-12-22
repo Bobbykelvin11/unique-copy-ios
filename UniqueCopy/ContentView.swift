@@ -276,6 +276,19 @@ struct CaptionHelperCard: View {
                     .font(.system(size: 12))
                     .foregroundColor(accent)
             }
+            Toggle(isOn: $model.listenToAudio) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Listen to audio for captions")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(.white)
+                    Text("Optional on-device speech transcription (off by default to save memory).")
+                        .font(.system(size: 11))
+                        .foregroundColor(muted)
+                }
+            }
+            .tint(accent)
+            .disabled(model.isWorking)
+            .onChange(of: model.listenToAudio) { _ in model.onListenToAudioChanged() }
             TextField("Optional extra keywords (comma or space separated)", text: $model.keywords)
                 .foregroundColor(.white)
                 .padding(10)

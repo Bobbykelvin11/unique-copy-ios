@@ -503,7 +503,7 @@ enum CaptionGenerator {
                 style = picked
             } else {
                 let notLast = CaptionStyle.allCases.filter { $0.rawValue != lastStyleRaw }
-                style = notLast.randomElement() ?? CaptionStyle.allCases.randomElement()!
+                style = notLast.randomElement() ?? CaptionStyle.allCases.randomElement() ?? .punchyHook
             }
         }
 
@@ -635,14 +635,14 @@ enum CaptionGenerator {
         // Occasionally anchor directly on OCR text or speech when present (for non-minimal styles).
         if style != .minimal, let ocr = ocr, Int.random(in: 0...4) == 0 {
             let candidates = ocrLeadIns.enumerated().map { ("ocr-\($0.offset)", $0.element) }
-            let pick = candidates.filter { !recentHooks.contains($0.0) }.randomElement() ?? candidates.randomElement()!
+            let pick = candidates.filter { !recentHooks.contains($0.0) }.randomElement() ?? candidates.randomElement() ?? ("fallback", "Watch this.")
             let line = capitalizeFirst(pick.1.replacingOccurrences(of: "{ocr}", with: ocr))
             return (line, pick.0)
         }
         if (style == .quickTip || style == .boldOpinion || style == .relatable),
            let speech = speech, let topic = topic, isTalkingHead, Int.random(in: 0...4) == 0 {
             let candidates = speechLeadIns.enumerated().map { ("speech-\($0.offset)", $0.element) }
-            let pick = candidates.filter { !recentHooks.contains($0.0) }.randomElement() ?? candidates.randomElement()!
+            let pick = candidates.filter { !recentHooks.contains($0.0) }.randomElement() ?? candidates.randomElement() ?? ("fallback", "Watch this.")
             let line = capitalizeFirst(
                 pick.1
                     .replacingOccurrences(of: "{speech}", with: speech)
@@ -663,13 +663,13 @@ enum CaptionGenerator {
             case .minimal:    pool = minimalTopicHooks
             }
             let indexed = pool.enumerated().map { ("\(style.rawValue)-t-\($0.offset)", $0.element) }
-            let pick = indexed.filter { !recentHooks.contains($0.0) }.randomElement() ?? indexed.randomElement()!
+            let pick = indexed.filter { !recentHooks.contains($0.0) }.randomElement() ?? indexed.randomElement() ?? ("fallback", "Watch this.")
             let line = capitalizeFirst(pick.1.replacingOccurrences(of: "{topic}", with: topic))
             return (line, pick.0)
         } else {
-            let pool = genericByStyle[style] ?? genericByStyle[.punchyHook]!
+            let pool = genericByStyle[style] ?? genericByStyle[.punchyHook] ?? ["Wait until the end."]
             let indexed = pool.enumerated().map { ("\(style.rawValue)-g-\($0.offset)", $0.element) }
-            let pick = indexed.filter { !recentHooks.contains($0.0) }.randomElement() ?? indexed.randomElement()!
+            let pick = indexed.filter { !recentHooks.contains($0.0) }.randomElement() ?? indexed.randomElement() ?? ("fallback", "Watch this.")
             return (capitalizeFirst(pick.1), pick.0)
         }
     }
@@ -705,7 +705,7 @@ enum CaptionGenerator {
         }
         videoBucket = uniqueOrdered(videoBucket)
 
-        let nicheBucket = (categoryHashtags[category] ?? categoryHashtags[.general]!)
+        let nicheBucket = (categoryHashtags[category] ?? categoryHashtags[.general] ?? ["creator", "dailyclip"])
             .map { "#" + sanitizeTag($0) }
             .filter { $0.count >= 3 }
         let discBucket = discoveryTags.map { "#" + $0 }

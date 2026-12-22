@@ -145,13 +145,13 @@ enum VideoAnalyzer {
 
     /// Full on-device analysis of a video file. Never throws; gracefully degrades when Vision/Speech
     /// features are unavailable (e.g. simulator or denied permission).
-    static func analyze(url: URL, allowSpeech: Bool = true) async -> VideoAnalysis {
+    static func analyze(url: URL, allowSpeech: Bool = false) async -> VideoAnalysis {
         let asset = AVURLAsset(url: url)
-        async let visual = analyzeVisual(asset: asset)
-        async let transcript = allowSpeech ? transcribeAudio(asset: asset) : ""
-
-        let vis = await visual
-        let spoken = await transcript
+        // Strictly sequential: finish visual analysis and free Vision buffers BEFORE optional speech recognition.
+        let vis = await analyzeVisual(asset: asset)
+        guard !Task.isCancelled else { return .empty }
+        let spoken = allowSpeech ? await transcribeAudio(asset: asset) : ""
+        guard !Task.isCancelled else { return .empty }
 
         let nlpKeywords = extractKeywords(ocrLines: vis.ocrLines, transcript: spoken)
         let combined = buildTopicsAndKeywords(
@@ -198,14 +198,13 @@ enum VideoAnalyzer {
     }
 
     private static func analyzeVisual(asset: AVURLAsset) async -> VisualResult {
-        await Task.detached(priority: .userInitiated) {
-            let dur = asset.duration.seconds
+        let loadedDur = (try? await asset.load(.duration).seconds) ?? 0
+        return await Task.detached(priority: .utility) {
             let sampleTimes: [CMTime]
-            if dur.isFinite && dur > 0.4 {
-                let count = 6
-                sampleTimes = (0..<count).map { i in
-                    let frac = 0.08 + (0.84 * Double(i) / Double(count - 1))
-                    return CMTime(seconds: dur * frac, preferredTimescale: 600)
+            if loadedDur.isFinite && loadedDur > 0.4 && loadedDur < 86400 {
+                // Only 3 evenly spaced frames (20%, 50%, 80%) to keep peak RAM minimal on real iPhones.
+                sampleTimes = [0.20, 0.50, 0.80].map { frac in
+                    CMTime(seconds: loadedDur * frac, preferredTimescale: 600)
                 }
             } else {
                 sampleTimes = [.zero]
@@ -213,64 +212,75 @@ enum VideoAnalyzer {
 
             let gen = AVAssetImageGenerator(asset: asset)
             gen.appliesPreferredTrackTransform = true
-            gen.maximumSize = CGSize(width: 640, height: 640)
-            gen.requestedTimeToleranceBefore = CMTime(seconds: 0.25, preferredTimescale: 600)
-            gen.requestedTimeToleranceAfter = CMTime(seconds: 0.25, preferredTimescale: 600)
+            gen.maximumSize = CGSize(width: 384, height: 384)
+            gen.requestedTimeToleranceBefore = CMTime(seconds: 0.3, preferredTimescale: 600)
+            gen.requestedTimeToleranceAfter = CMTime(seconds: 0.3, preferredTimescale: 600)
 
             var labelScores: [String: Double] = [:]
             var fallbackScores: [String: Double] = [:]
-            var ocrSeen: [String: String] = [:] // lowercased -> cleanest original
+            var ocrSeen: [String: String] = [:]
             var ocrOrder: [String] = []
             var framesAnalyzed = 0
             var framesWithFace = 0
             var totalFaces = 0
 
             for t in sampleTimes {
-                guard let cg = try? gen.copyCGImage(at: t, actualTime: nil) else { continue }
-                framesAnalyzed += 1
-                let handler = VNImageRequestHandler(cgImage: cg, options: [:])
+                if Task.isCancelled { break }
+                autoreleasepool {
+                    guard let cg = try? gen.copyCGImage(at: t, actualTime: nil) else { return }
+                    framesAnalyzed += 1
 
-                // 1. Image classification
-                let classify = VNClassifyImageRequest()
-                if (try? handler.perform([classify])) != nil, let obs = classify.results {
-                    for o in obs.prefix(12) where o.confidence >= 0.35 {
-                        let clean = normalizeLabel(o.identifier)
-                        guard clean.count >= 2 else { continue }
-                        if genericLabels.contains(clean) {
-                            fallbackScores[clean, default: 0] += Double(o.confidence)
-                        } else {
-                            labelScores[clean, default: 0] += Double(o.confidence)
+                    // 1. Image classification (inside its own autoreleasepool)
+                    autoreleasepool {
+                        let handler = VNImageRequestHandler(cgImage: cg, options: [:])
+                        let classify = VNClassifyImageRequest()
+                        if (try? handler.perform([classify])) != nil, let obs = classify.results {
+                            for o in obs.prefix(10) where o.confidence >= 0.35 {
+                                let clean = normalizeLabel(o.identifier)
+                                guard clean.count >= 2 else { continue }
+                                if genericLabels.contains(clean) {
+                                    fallbackScores[clean, default: 0] += Double(o.confidence)
+                                } else {
+                                    labelScores[clean, default: 0] += Double(o.confidence)
+                                }
+                            }
                         }
                     }
-                }
 
-                // 2. OCR text recognition
-                let textReq = VNRecognizeTextRequest()
-                textReq.recognitionLevel = .accurate
-                textReq.usesLanguageCorrection = true
-                if (try? handler.perform([textReq])) != nil, let obs = textReq.results {
-                    for o in obs {
-                        guard let cand = o.topCandidates(1).first, cand.confidence >= 0.4 else { continue }
-                        let line = cleanOCRLine(cand.string)
-                        guard line.count >= 2 else { continue }
-                        let key = line.lowercased()
-                        if ocrSeen[key] == nil {
-                            ocrSeen[key] = line
-                            ocrOrder.append(key)
+                    // 2. Fast OCR text recognition (lightweight model, avoids OOM)
+                    autoreleasepool {
+                        let handler = VNImageRequestHandler(cgImage: cg, options: [:])
+                        let textReq = VNRecognizeTextRequest()
+                        textReq.recognitionLevel = .fast
+                        textReq.usesLanguageCorrection = false
+                        if (try? handler.perform([textReq])) != nil, let obs = textReq.results {
+                            for o in obs {
+                                guard let cand = o.topCandidates(1).first, cand.confidence >= 0.35 else { continue }
+                                let line = cleanOCRLine(cand.string)
+                                guard line.count >= 2 else { continue }
+                                let key = line.lowercased()
+                                if ocrSeen[key] == nil {
+                                    ocrSeen[key] = line
+                                    ocrOrder.append(key)
+                                }
+                            }
                         }
                     }
-                }
 
-                // 3. Face detection
-                let faceReq = VNDetectFaceRectanglesRequest()
-                if (try? handler.perform([faceReq])) != nil, let obs = faceReq.results, !obs.isEmpty {
-                    framesWithFace += 1
-                    totalFaces += obs.count
+                    // 3. Face detection
+                    autoreleasepool {
+                        let handler = VNImageRequestHandler(cgImage: cg, options: [:])
+                        let faceReq = VNDetectFaceRectanglesRequest()
+                        if (try? handler.perform([faceReq])) != nil, let obs = faceReq.results, !obs.isEmpty {
+                            framesWithFace += 1
+                            totalFaces += obs.count
+                        }
+                    }
                 }
             }
 
             let rankedPrimary = labelScores.sorted { $0.value > $1.value }.map(\.key)
-            let rankedFallback = fallbackScores.sorted { $0.value > $1.value }.map(\.key)
+            let rankedFallback = fallbackScores.sorted { $0.value > $0.value }.map(\.key)
             let finalLabels = Array((rankedPrimary.isEmpty ? rankedFallback : rankedPrimary).prefix(8))
             let ocrLines = ocrOrder.compactMap { ocrSeen[$0] }.prefix(8).map { $0 }
             let avgFaces = framesAnalyzed > 0 ? Double(totalFaces) / Double(framesAnalyzed) : 0
@@ -331,6 +341,7 @@ enum VideoAnalyzer {
         return await recognizeFile(url: tempURL, recognizer: recognizer)
     }
 
+    @MainActor
     private static func requestSpeechAuth() async -> Bool {
         await withCheckedContinuation { cont in
             SFSpeechRecognizer.requestAuthorization { status in
