@@ -15,7 +15,7 @@ concurrency:
 jobs:
   ipa:
     name: Build, test, and package unsigned iOS IPA
-    runs-on: macos-15
+    runs-on: macos-latest
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
